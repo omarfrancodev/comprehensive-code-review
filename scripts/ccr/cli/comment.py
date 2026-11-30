@@ -34,7 +34,8 @@ def _read_comment_source(args):
     if reference is None:
         if _DISCLOSURE_PATH in sources:
             raise ValueError('compact check disclosure sidecar exists without a declared reference')
-        return record, build_explanation_only_disclosure(record) if record['checks'] else None, None
+        disclosure = build_explanation_only_disclosure(record) if record['checks'] else None
+        return record, disclosure, sources
 
     # Auxiliary retained evidence can affect redaction when reconstructing the sidecar.
     return record, json.loads(sources[reference]), sources

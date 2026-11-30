@@ -106,11 +106,14 @@ def private_values(record, view, sources):
             execution = json.loads(raw)
         except (ValueError, TypeError, UnicodeDecodeError):
             continue
-        if not isinstance(execution, dict) or execution.get('check_id') not in rows:
+        if not isinstance(execution, dict):
             continue
-        row = rows[execution['check_id']]
-        allowed = row['resources']
-        for arg in execution.get('argv', []):
+        check_id = execution.get('check_id')
+        argv = execution.get('argv')
+        if not isinstance(check_id, str) or check_id not in rows or not isinstance(argv, list):
+            continue
+        allowed = rows[check_id]['resources']
+        for arg in argv:
             if not isinstance(arg, str) or arg.startswith('-'):
                 continue
             name = ntpath.basename(arg)

@@ -27,7 +27,7 @@ class CompactCommentTests(unittest.TestCase):
         return str(path)
 
     def publish(self, *, operation_id='comment', with_sidecar=False, no_checks=False,
-                scope=None, additional_checks=(), auxiliary_secret=None):
+                scope=None, additional_checks=(), auxiliary=None):
         from ccr.workflow.builders import build_check_disclosure
 
         if with_sidecar:
@@ -53,12 +53,10 @@ class CompactCommentTests(unittest.TestCase):
         if with_sidecar:
             record['checks'][0]['command'] = proof_record['checks'][0]['command']
         record = compact.bind_compact_record(reserved, record)
+        if auxiliary is not None:
+            sources['evidence/auxiliary.json'] = json.dumps(auxiliary).encode()
         if with_sidecar:
             sources.update(proof_sources)
-            if auxiliary_secret is not None:
-                sources['evidence/auxiliary.json'] = json.dumps({
-                    'argv': ['fixture-tool', '--token', auxiliary_secret],
-                }).encode()
             sidecar = build_check_disclosure(record, identity, observations, sources)
             sources[SIDECAR] = json.dumps(sidecar, indent=2).encode()
             context = json.loads(sources[CONTEXT])
@@ -185,7 +183,8 @@ class CompactCommentTests(unittest.TestCase):
         from ccr.reporting.comment import prepare_public_comment
 
         secret = 'retry'
-        run, record = self.publish(with_sidecar=True, auxiliary_secret=secret)
+        run, record = self.publish(
+            with_sidecar=True, auxiliary={'argv': ['fixture-tool', '--token', secret]})
         original = self.inventory(run)
         args, output = self.publication_args(run, record)
         sources = compact.read_compact(run)['sources']
@@ -207,6 +206,60 @@ class CompactCommentTests(unittest.TestCase):
         with self.subTest(operation='verify'):
             self.assertTrue(self.assert_succeeds(self.verify_args(run, control))['verified'])
         self.assertEqual(self.inventory(run), original)
+
+    def test_fallback_redacts_values_learned_from_retained_evidence(self):
+        secret = 'synthetic-compact-value'
+        run, record = self.publish(
+            auxiliary={'check_id': 'C001', 'argv': ['fixture-tool', '--token', secret]})
+        original = self.inventory(run)
+        args, output = self.publication_args(run, record)
+        check_context = self.root / 'checks.json'
+        classification = json.loads(check_context.read_bytes())
+        classification['checks'][0]['purpose'] = f'Validar el resultado con {secret}.'
+        self.write_json(check_context, classification)
+
+        self.assert_succeeds(args)
+        draft = json.loads(output.read_bytes())
+        body = draft['body']
+        row = draft['check_disclosure_context']['checks'][0]
+        self.assertEqual(row['mode'], 'explanation')
+        self.assertIsNone(row['command'])
+        self.assertEqual(row['resources'], [])
+        (self.root / 'body.md').write_bytes(body.encode())
+        verify = self.verify_args(run, output)
+        self.assertTrue(self.assert_succeeds(verify)['verified'])
+        self.assertEqual(self.inventory(run), original)
+        self.assertNotIn(secret, body)
+        self.assertIn(r'Validar el resultado con \[omitido\].', body)
+
+    def test_archived_sidecar_ignores_auxiliary_observation_without_argv(self):
+        run, record = self.publish(with_sidecar=True)
+        args, output = self.publication_args(run, record)
+        self.assert_succeeds(args)
+        expected = output.read_bytes()
+        body = json.loads(expected)['body']
+        (self.root / 'body.md').write_bytes(body.encode())
+        for observation in (
+            {'check_id': 'C001', 'argv': None},
+            {'check_id': 'C001', 'argv': 'project-looking.txt'},
+            {'check_id': 'C001', 'argv': {'project-looking.txt': True}},
+            {'check_id': ['C001'], 'argv': ['project-looking.txt']},
+        ):
+            with self.subTest(observation=observation):
+                self.rewrite_selected_bytes(run, {
+                    'evidence/auxiliary.json': json.dumps(observation).encode(),
+                })
+                original = self.inventory(run)
+                compact.read_compact(run)
+                fresh = output.with_name('fresh.json')
+                prepare = [fresh if arg == output else arg for arg in args]
+                with self.subTest(operation='prepare'):
+                    self.assert_succeeds(prepare)
+                    self.assertEqual(fresh.read_bytes(), expected)
+                    fresh.unlink()
+                with self.subTest(operation='verify'):
+                    self.assertTrue(self.assert_succeeds(self.verify_args(run, output))['verified'])
+                self.assertEqual(self.inventory(run), original)
 
     def test_compact_without_checks_uses_empty_disclosure_view(self):
         run, record = self.publish(no_checks=True)
