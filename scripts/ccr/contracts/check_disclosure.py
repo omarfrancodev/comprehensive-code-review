@@ -86,6 +86,11 @@ def _read(sources, reference):
     return raw, json.loads(raw.decode('utf-8'))
 
 
+def _ignore_auxiliary_number(_token):
+    """Redaction uses string arguments. Numeric values only need delimiting."""
+    return None
+
+
 def _skip_json_value(text, start, decoder):
     """Find the end of a value while treating nested contents as opaque."""
     opening = text[start:start + 1]
@@ -111,7 +116,7 @@ def _skip_json_value(text, start, decoder):
 
 def _root_may_supply_argv(raw):
     """After a depth error, look only for a list-valued argv at the root."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
     try:
         # Use the same Unicode detection as json.loads for retained bytes.
         text = raw if isinstance(raw, str) else raw.decode(json.detect_encoding(raw), 'surrogatepass')
@@ -143,7 +148,7 @@ def _auxiliary_observations(sources):
     """Read optional redaction inputs independently of referenced proof."""
     for raw in sources.values():
         try:
-            item = json.loads(raw)
+            item = json.loads(raw, parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
         except RecursionError as exc:
             if not _root_may_supply_argv(raw):
                 continue

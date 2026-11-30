@@ -232,6 +232,14 @@ class CompactCommentTests(unittest.TestCase):
         self.assertNotIn(secret, body)
         self.assertIn(r'Validar el resultado con \[omitido\].', body)
 
+        argv = json.dumps(['fixture-tool', '--token', secret]).encode()
+        auxiliary = b'{"metadata":' + b'9' * 5000 + b',"check_id":"C001","argv":' + argv + b'}'
+        self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': auxiliary})
+        self.assertTrue(self.assert_succeeds(verify)['verified'])
+        fresh = output.with_name('fresh.json')
+        self.assert_succeeds([fresh if arg == output else arg for arg in args])
+        self.assertEqual(fresh.read_bytes(), output.read_bytes())
+
     def test_archived_sidecar_ignores_auxiliary_observation_without_argv(self):
         run, record = self.publish(with_sidecar=True)
         args, output = self.publication_args(run, record)
@@ -278,6 +286,7 @@ class CompactCommentTests(unittest.TestCase):
             'quoted delimiters': ('{"metadata":[' + json.dumps('"}],"argv":["quoted"]') + ',' + nested + ']}').encode(),
             'root null argv': ('{"argv":null,"metadata":' + nested + '}').encode('utf-16'),
             'nonarray argv after deep metadata': (opaque_object[:-1] + ',"argv":{"value":[]}}').encode(),
+            'large integer after deep metadata': opaque_object[:-1].encode() + b',"number":' + b'9' * 5000 + b'}',
         }
         for name, raw in variants.items():
             with self.subTest(case=name):
@@ -303,6 +312,7 @@ class CompactCommentTests(unittest.TestCase):
             'root argv after deep metadata': (b'{"metadata":' + nested + b',"argv":["fixture-tool"]}').decode().encode('utf-32'),
             'ambiguous root field': b'{"metadata":' + nested + b',"argv" ["fixture-tool"]}',
             'unbalanced metadata': b'{"metadata":' + nested[:-1] + b'}',
+            'malformed root number': b'{"metadata":' + nested + b',"number":01}',
         }
         blocked = output.with_name('blocked.json')
         prepare = [blocked if arg == output else arg for arg in args]
