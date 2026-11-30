@@ -27,7 +27,10 @@ def _read_comment_source(args):
 
     if args.check_disclosure_context is not None or args.check_disclosure_sources is not None:
         raise ValueError('--run-dir cannot be combined with explicit check disclosure flags')
-    retained = read_compact(args.run_dir)
+    try:
+        retained = read_compact(args.run_dir)
+    except RecursionError as exc:
+        raise ValueError('compact comment source exceeds the JSON depth limit') from exc
     record, sources = retained['record'], retained['sources']
     context = json.loads(sources['evidence/context.json'])
     reference = context.get('check_disclosure_reference')

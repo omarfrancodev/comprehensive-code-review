@@ -261,6 +261,44 @@ class CompactCommentTests(unittest.TestCase):
                     self.assertTrue(self.assert_succeeds(self.verify_args(run, output))['verified'])
                 self.assertEqual(self.inventory(run), original)
 
+    def test_fallback_ignores_deep_opaque_evidence(self):
+        run, record = self.publish()
+        args, output = self.publication_args(run, record)
+        self.assert_succeeds(args)
+        expected = output.read_bytes()
+        (self.root / 'body.md').write_bytes(json.loads(expected)['body'].encode())
+        depth = 10000
+        nested = '[' * depth + '{"argv":["nested-only"]}' + ']' * depth
+        opaque_object = '{"metadata":' + '[' * depth + 'null' + ']' * depth + '}'
+        for raw in (nested.encode(), opaque_object.encode(), opaque_object.encode('utf-16')):
+            with self.subTest(encoding=raw[:4]):
+                self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': raw})
+                original = self.inventory(run)
+                compact.read_compact(run)
+                fresh = output.with_name('fresh.json')
+                self.assert_succeeds([fresh if arg == output else arg for arg in args])
+                self.assertEqual(fresh.read_bytes(), expected)
+                fresh.unlink()
+                self.assertTrue(self.assert_succeeds(self.verify_args(run, output))['verified'])
+                self.assertEqual(self.inventory(run), original)
+
+    def test_fallback_blocks_when_deep_evidence_could_supply_redaction(self):
+        run, record = self.publish()
+        args, output = self.publication_args(run, record)
+        self.assert_succeeds(args)
+        (self.root / 'body.md').write_bytes(json.loads(output.read_bytes())['body'].encode())
+        depth = 10000
+        nested = b'[' * depth + b'null' + b']' * depth
+        raw = br'{"\u0061rgv":["fixture-tool"],"metadata":' + nested + b'}'
+        self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': raw})
+        original = self.inventory(run)
+        compact.read_compact(run)
+        blocked = output.with_name('blocked.json')
+        self.assert_fails([blocked if arg == output else arg for arg in args], 'JSON depth limit')
+        self.assert_fails(self.verify_args(run, output), 'JSON depth limit')
+        self.assertFalse(blocked.exists())
+        self.assertEqual(self.inventory(run), original)
+
     def test_compact_without_checks_uses_empty_disclosure_view(self):
         run, record = self.publish(no_checks=True)
         args, output = self.publication_args(run, record)
@@ -305,6 +343,7 @@ class CompactCommentTests(unittest.TestCase):
             ('malformed row', {SIDECAR: json.dumps({**json.loads(sidecar), 'checks': [None]}).encode()},
              'invalid compact check disclosure evidence'),
             ('invalid proof', {proof_path: b'{}'}, 'snapshot disclosure requires'),
+            ('deep referenced proof', {proof_path: b'[' * 10000 + b'null' + b']' * 10000}, 'JSON depth limit'),
             ('orphan', {CONTEXT: json.dumps({**context, 'check_disclosure_reference': None}).encode()},
              'without a declared reference'),
         ):

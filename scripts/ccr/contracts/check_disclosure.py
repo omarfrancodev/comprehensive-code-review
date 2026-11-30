@@ -45,6 +45,7 @@ ROW_FIELDS = {'id', 'command_sha256', 'execution_reference', 'mode', 'command', 
 RESOURCE_FIELDS = {'path', 'revision', 'project_sha256', 'executed_sha256'}
 EXPLANATION_COMMAND = '[comprobación explicada; comando no acreditado]'
 MAX_BYTES = 1024 * 1024
+_AUXILIARY_ARGV_KEY = re.compile(rb'"(?:a|\\u0061)(?:r|\\u0072)(?:g|\\u0067)(?:v|\\u0076)"\s*:')
 RESOURCE_OPERAND = re.compile(r'(?i)\.(?:json|ya?ml|toml|ini|cfg|conf|config|xml|csv|tsv|txt|dat|bin|py|js|mjs|cjs|sh|ps1|dll|exe|csproj|sln|mk)$')
 RESOURCE_FLAGS = {'--fixture', '--input', '--data', '--config', '--settings', '--file', '--output', '-o'}
 
@@ -83,34 +84,43 @@ def _read(sources, reference):
     return raw, json.loads(raw.decode('utf-8'))
 
 
-def sensitive_values(sources):
-    values = set()
+def _auxiliary_observations(sources):
+    """Read optional redaction inputs independently of referenced proof."""
     for raw in sources.values():
         try:
             item = json.loads(raw)
+        except RecursionError as exc:
+            # Only root objects can supply argv. A possible key (including
+            # its escaped spelling) requires a controlled failure, even if
+            # it might be nested. NUL padding is removed for UTF-16/32.
+            if isinstance(raw, (bytes, bytearray)):
+                candidate = raw.lstrip(b'\x00\xef\xbb\xbf\xfe\xff \t\r\n')
+                if not candidate.startswith(b'{') or not _AUXILIARY_ARGV_KEY.search(candidate.replace(b'\x00', b'')):
+                    continue
+            raise ValueError('check disclosure sanitization cannot read auxiliary evidence within the JSON depth limit') from exc
         except (ValueError, TypeError, UnicodeDecodeError):
             continue
-        if not isinstance(item, dict):
-            continue
-        values.update(_argv_sensitive_values(item.get('argv', [])))
+        if isinstance(item, dict) and isinstance(item.get('argv'), list):
+            yield item
+
+
+def sensitive_values(sources):
+    values = set()
+    for observation in _auxiliary_observations(sources):
+        values.update(_argv_sensitive_values(observation['argv']))
     return values
 
 
 def private_values(record, view, sources):
-    values = sensitive_values(sources)
+    values = set()
     for check in record.get('checks', []):
         values.update(_command_sensitive_values(check['command']))
     rows = {row['id']: row for row in view['checks']} if view else {}
-    for raw in sources.values():
-        try:
-            execution = json.loads(raw)
-        except (ValueError, TypeError, UnicodeDecodeError):
-            continue
-        if not isinstance(execution, dict):
-            continue
+    for execution in _auxiliary_observations(sources):
+        argv = execution['argv']
+        values.update(_argv_sensitive_values(argv))
         check_id = execution.get('check_id')
-        argv = execution.get('argv')
-        if not isinstance(check_id, str) or check_id not in rows or not isinstance(argv, list):
+        if not isinstance(check_id, str) or check_id not in rows:
             continue
         allowed = rows[check_id]['resources']
         for arg in argv:
