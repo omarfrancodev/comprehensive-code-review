@@ -270,8 +270,17 @@ class CompactCommentTests(unittest.TestCase):
         depth = 10000
         nested = '[' * depth + '{"argv":["nested-only"]}' + ']' * depth
         opaque_object = '{"metadata":' + '[' * depth + 'null' + ']' * depth + '}'
-        for raw in (nested.encode(), opaque_object.encode(), opaque_object.encode('utf-16')):
-            with self.subTest(encoding=raw[:4]):
+        variants = {
+            'array': nested.encode(),
+            'object': opaque_object.encode(),
+            'utf-16': opaque_object.encode('utf-16'),
+            'nested argv': ('{"metadata":' + nested + '}').encode(),
+            'quoted delimiters': ('{"metadata":[' + json.dumps('"}],"argv":["quoted"]') + ',' + nested + ']}').encode(),
+            'root null argv': ('{"argv":null,"metadata":' + nested + '}').encode('utf-16'),
+            'nonarray argv after deep metadata': (opaque_object[:-1] + ',"argv":{"value":[]}}').encode(),
+        }
+        for name, raw in variants.items():
+            with self.subTest(case=name):
                 self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': raw})
                 original = self.inventory(run)
                 compact.read_compact(run)
@@ -289,15 +298,23 @@ class CompactCommentTests(unittest.TestCase):
         (self.root / 'body.md').write_bytes(json.loads(output.read_bytes())['body'].encode())
         depth = 10000
         nested = b'[' * depth + b'null' + b']' * depth
-        raw = br'{"\u0061rgv":["fixture-tool"],"metadata":' + nested + b'}'
-        self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': raw})
-        original = self.inventory(run)
-        compact.read_compact(run)
+        variants = {
+            'escaped root argv': br'{"\u0061rgv":["fixture-tool"],"metadata":' + nested + b'}',
+            'root argv after deep metadata': (b'{"metadata":' + nested + b',"argv":["fixture-tool"]}').decode().encode('utf-32'),
+            'ambiguous root field': b'{"metadata":' + nested + b',"argv" ["fixture-tool"]}',
+            'unbalanced metadata': b'{"metadata":' + nested[:-1] + b'}',
+        }
         blocked = output.with_name('blocked.json')
-        self.assert_fails([blocked if arg == output else arg for arg in args], 'JSON depth limit')
-        self.assert_fails(self.verify_args(run, output), 'JSON depth limit')
-        self.assertFalse(blocked.exists())
-        self.assertEqual(self.inventory(run), original)
+        prepare = [blocked if arg == output else arg for arg in args]
+        for name, raw in variants.items():
+            with self.subTest(case=name):
+                self.rewrite_selected_bytes(run, {'evidence/auxiliary.json': raw})
+                original = self.inventory(run)
+                compact.read_compact(run)
+                self.assert_fails(prepare, 'JSON depth limit')
+                self.assert_fails(self.verify_args(run, output), 'JSON depth limit')
+                self.assertFalse(blocked.exists())
+                self.assertEqual(self.inventory(run), original)
 
     def test_compact_without_checks_uses_empty_disclosure_view(self):
         run, record = self.publish(no_checks=True)
