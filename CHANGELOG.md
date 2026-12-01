@@ -2,6 +2,21 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
+## 3.9.0 — 2026-12-01
+
+### Added
+
+#### Reportes y entregas
+
+- Preparar y verificar comentarios desde compactos cerrados de esquema 13 con `comment prepare --run-dir` y `comment verify --run-dir`. La preparación usa una sesión de publicación propia y admite compactos cuya sesión de captura ya se eliminó.
+
+### Fixed
+
+#### Reportes y entregas
+
+- Reutilizar el fallback explicativo de entrega cuando el compacto carece de sidecar declarado y retenido. El comentario conserva el propósito y el resultado de cada check sin exponer comandos ni pruebas de reproducción. Un sidecar declarado ausente o inválido, una prueba directa ilegible o un sidecar retenido sin declarar bloquean el comentario.
+- Conservar la evidencia verificada para sanear el comentario con o sin sidecar. La lectura auxiliar admite metadatos opacos con enteros grandes o anidamiento profundo. Si un JSON profundo puede aportar una lista `argv` en la raíz o la estructura de esta es ambigua, ambos comandos devuelven un diagnóstico.
+
 ## 3.8.0 — 2026-11-24
 
 ### Added
