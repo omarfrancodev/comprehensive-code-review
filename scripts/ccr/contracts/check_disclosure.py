@@ -45,6 +45,9 @@ ROW_FIELDS = {'id', 'command_sha256', 'execution_reference', 'mode', 'command', 
 RESOURCE_FIELDS = {'path', 'revision', 'project_sha256', 'executed_sha256'}
 EXPLANATION_COMMAND = '[comprobación explicada; comando no acreditado]'
 MAX_BYTES = 1024 * 1024
+_JSON_SPACE = re.compile(r'[ \t\r\n]*')
+_JSON_BOUNDARY = re.compile(r'["{}\[\]]')
+_JSON_CLOSERS = {'[': ']', '{': '}'}
 RESOURCE_OPERAND = re.compile(r'(?i)\.(?:json|ya?ml|toml|ini|cfg|conf|config|xml|csv|tsv|txt|dat|bin|py|js|mjs|cjs|sh|ps1|dll|exe|csproj|sln|mk)$')
 RESOURCE_FLAGS = {'--fixture', '--input', '--data', '--config', '--settings', '--file', '--output', '-o'}
 
@@ -83,34 +86,99 @@ def _read(sources, reference):
     return raw, json.loads(raw.decode('utf-8'))
 
 
-def sensitive_values(sources):
-    values = set()
+def _ignore_auxiliary_number(_token):
+    """Redaction uses string arguments. Numeric values only need delimiting."""
+    return None
+
+
+def _skip_json_value(text, start, decoder):
+    """Find the end of a value while treating nested contents as opaque."""
+    opening = text[start:start + 1]
+    if opening not in _JSON_CLOSERS:
+        return decoder.raw_decode(text, start)[1]
+
+    pending = [_JSON_CLOSERS[opening]]
+    position = start + 1
+    while pending:
+        match = _JSON_BOUNDARY.search(text, position)
+        if match is None:
+            raise ValueError('unterminated auxiliary JSON value')
+        token = match.group()
+        position = match.end()
+        if token == '"':
+            _, position = decoder.raw_decode(text, match.start())
+        elif token in _JSON_CLOSERS:
+            pending.append(_JSON_CLOSERS[token])
+        elif token != pending.pop():
+            raise ValueError('mismatched auxiliary JSON delimiters')
+    return position
+
+
+def _root_may_supply_argv(raw):
+    """After a depth error, look only for a list-valued argv at the root."""
+    decoder = json.JSONDecoder(parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
+    try:
+        # Use the same Unicode detection as json.loads for retained bytes.
+        text = raw if isinstance(raw, str) else raw.decode(json.detect_encoding(raw), 'surrogatepass')
+        position = _JSON_SPACE.match(text).end()
+        if not text.startswith('{', position):
+            return False
+        position = _JSON_SPACE.match(text, position + 1).end()
+        while text.startswith('"', position):
+            key, position = decoder.raw_decode(text, position)
+            colon = _JSON_SPACE.match(text, position).end()
+            if not text.startswith(':', colon):
+                return True
+            value = _JSON_SPACE.match(text, colon + 1).end()
+            if key == 'argv' and text.startswith('[', value):
+                return True
+            end = _skip_json_value(text, value, decoder)
+            position = _JSON_SPACE.match(text, end).end()
+            if text.startswith('}', position):
+                return _JSON_SPACE.match(text, position + 1).end() != len(text)
+            if not text.startswith(',', position):
+                return True
+            position = _JSON_SPACE.match(text, position + 1).end()
+    except ValueError:
+        return True
+    return True
+
+
+def _auxiliary_observations(sources):
+    """Read optional redaction inputs independently of referenced proof."""
     for raw in sources.values():
         try:
-            item = json.loads(raw)
+            item = json.loads(raw, parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
+        except RecursionError as exc:
+            if not _root_may_supply_argv(raw):
+                continue
+            raise ValueError('check disclosure sanitization cannot read auxiliary evidence within the JSON depth limit') from exc
         except (ValueError, TypeError, UnicodeDecodeError):
             continue
-        if not isinstance(item, dict):
-            continue
-        values.update(_argv_sensitive_values(item.get('argv', [])))
+        if isinstance(item, dict) and isinstance(item.get('argv'), list):
+            yield item
+
+
+def sensitive_values(sources):
+    values = set()
+    for observation in _auxiliary_observations(sources):
+        values.update(_argv_sensitive_values(observation['argv']))
     return values
 
 
 def private_values(record, view, sources):
-    values = sensitive_values(sources)
+    values = set()
     for check in record.get('checks', []):
         values.update(_command_sensitive_values(check['command']))
     rows = {row['id']: row for row in view['checks']} if view else {}
-    for raw in sources.values():
-        try:
-            execution = json.loads(raw)
-        except (ValueError, TypeError, UnicodeDecodeError):
+    for execution in _auxiliary_observations(sources):
+        argv = execution['argv']
+        values.update(_argv_sensitive_values(argv))
+        check_id = execution.get('check_id')
+        if not isinstance(check_id, str) or check_id not in rows:
             continue
-        if not isinstance(execution, dict) or execution.get('check_id') not in rows:
-            continue
-        row = rows[execution['check_id']]
-        allowed = row['resources']
-        for arg in execution.get('argv', []):
+        allowed = rows[check_id]['resources']
+        for arg in argv:
             if not isinstance(arg, str) or arg.startswith('-'):
                 continue
             name = ntpath.basename(arg)
