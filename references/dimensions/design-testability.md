@@ -1,6 +1,6 @@
 # Design, behavior and testability dimensions
 
-Load this reference when the selected scope contains a material architecture/design (A) or behavior/business (B) question. It adds inspection prompts to the existing brief; it does not prescribe a score, test count, reviewer count or severity.
+Load this reference for applicable architecture/design (A) dimensions or material behavior/business (B) questions. Apply the relevant prompts within the existing flow assignment.
 
 ## A — Architecture and design
 
@@ -9,6 +9,22 @@ Load this reference when the selected scope contains a material architecture/des
 - **A03 — Lifecycle and state:** enumerate observable states and transitions relevant to the change. Inspect retry, cancellation, partial completion and cleanup only where those paths exist.
 - **A04 — Failure isolation:** find what happens when a dependency fails, times out or returns partial data. Check whether one failure corrupts unrelated work or leaves unowned state.
 - **A05 — Test seams:** determine whether the changed behavior can be exercised at its real boundary and whether existing tests distinguish the relevant outcomes. A missing test alone is not a product defect.
+
+### Code quality within the reviewed flow
+
+Start with the project's applicable instructions, architecture decisions and configured checks for the affected path. Cite their source and distinguish an explicit requirement or verified gate from a recurring local practice or an authorized exception. When guidance is missing, use comparable code in the same module as context and use general principles as heuristics. When applicable sources conflict, check their scope, authority and current applicability. Record any unresolved conflict that matters to the decision. Use the project's configured lint, layering or complexity thresholds for applicable questions. Cite decisive static evidence or revision-matched check results. Follow existing project-gate rules for required checks and gaps in their evidence.
+
+| Dimension | Questions for the changed code |
+|---|---|
+| A01 | **SOLID, separation of concerns (SoC) and Curly's Law.** Which component owns each changed decision or side effect? Does the change mix responsibilities governed by different rules or introduce another owner for the same rule? |
+| A02 | **DRY / WET.** Do the similar implementations express one rule that must evolve together? Compare their current consumers and outcomes. Check whether the project deliberately keeps them separate, such as versioned contracts that evolve independently. |
+| A02 | **SOLID dependencies and the Law of Demeter (LoD).** Does the change depend on another component's internals, bypass its public boundary, or break a published contract for an existing caller? Evaluate dependency paths against the project's actual layering and interfaces. |
+| A01–A05, as applicable | **KISS / YAGNI.** For a new layer, branch, configuration option or extension point, identify the current behavior, caller or supported extension contract it serves. Trace any added coordination, failure path or constraint on testing before recommending simplification. |
+| A01–A05, as applicable | **Boy Scout Rule.** Check whether the change adds or worsens a design issue in the touched flow. Attribute adjacent debt against the baseline when available and keep unrelated cleanup outside the review scope. |
+
+Record the applicable questions and decisive observations in the existing flow and coverage evidence, including supported design choices and relevant gaps. Confirm a finding under the [assessment rules](../contracts/assessment.md#confirming-a-code-finding). A verified project gate follows the existing verdict rules. A design improvement supported by current code can be a nonblocking suggestion when the evidence supports a useful change but establishes no violated obligation or gate. Keep suggestions advisory, outside priority grading, confirmed counts and verdict reservations.
+
+For example, separate request types for two supported API versions can be consistent with an explicit compatibility policy. Two copies of the same eligibility rule that disagree on a supported input can establish a single behavior defect. Cite the policy for the first decision and both paths, the applicable contract and the divergent outcome for the second.
 
 ## B — Behavior and business rules
 

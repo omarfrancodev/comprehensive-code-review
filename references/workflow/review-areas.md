@@ -2,11 +2,11 @@
 
 Use these lenses to assign affected mechanisms explicitly, then consolidate coverage in the final user report. Applicable letters alone add no sessions/checks, change-risk rating or quality scores. Profile selection and independent verification follow profiles.md; verdict rules remain unchanged.
 
-Use the aspect names below in the existing discovery brief and flow notes. Select only aspects connected to observed code, requirements, interfaces or operational boundaries; load a linked dimension reference only when that aspect is material to the selected scope. Final schema 11 records all 27 dimension decisions explicitly under each area. Dimension IDs refine inspection questions and evidence; they create no automatic checks or reviewer assignments.
+Use the aspect names below in the existing discovery brief and flow notes. Select only aspects connected to observed code, requirements, interfaces or operational boundaries; load the linked dimension reference for applicable A dimensions and for other material aspects. Final schema 11 records all 27 dimension decisions explicitly under each area. Dimension IDs refine inspection questions and evidence; they create no automatic checks or reviewer assignments.
 
 | Area | Applicable mechanisms |
 |---|---|
-| A — Architecture/design | Boundaries and ownership; dependency direction; lifecycle/state; failure isolation; test seams. See [design and testability](../dimensions/design-testability.md). |
+| A — Architecture/design | Boundaries and ownership; dependency direction; lifecycle/state; failure isolation; test seams; code quality within affected flows. See [design and testability](../dimensions/design-testability.md). |
 | B — Behavior/business | Preconditions and postconditions; validation/branching; edge cases and invariants; fallback behavior; user-visible outcomes. See [design and testability](../dimensions/design-testability.md). |
 | C — Contracts/integration | API/event shape; producer-consumer agreement; serialization and defaults; compatibility/versioning; ordering and rollout. See [contracts and data](../dimensions/contracts-data.md). |
 | D — Data/persistence | Identity and ownership; query/filter semantics; transaction boundaries; constraints and migration; consistency and recovery. See [contracts and data](../dimensions/contracts-data.md). |

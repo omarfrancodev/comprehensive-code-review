@@ -127,4 +127,6 @@ A compact record also contains `compact_identity` with `inputs_sha256`, `logical
 
 Before retention, reconcile each proposed `not_applicable` dimension with the scoped flows, confirmed findings, worker invariant observations and observed checks. Attach the existing evidence ID when it establishes the behavior. Use partial or not evaluated when relevant behavior still needs evidence. Apply the same rule on clean reviews and on failed checks.
 
+Before marking an A dimension covered, check that the retained observations answer its applicable [code quality questions](../dimensions/design-testability.md#code-quality-within-the-reviewed-flow) for the assigned flow. Cite applicable project guidance where it governs the decision. If a relevant question remains unanswered, use partial or not evaluated and assess materiality under the existing verdict rules. Close clean design decisions with the same evidence standard.
+
 B02 includes reachable empty inputs and boundary values even when the implementation handles them without an explicit branch. E04 applies when the changed path delivers an error to the inspected caller. Record the observed disclosure at that boundary and distinguish it from any unknown handling or logging beyond it. Keep `not_applicable` for a dimension outside the inspected scope.
