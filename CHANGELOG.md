@@ -2,6 +2,21 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
+## 3.10.0 — 2026-12-11
+
+### Changed
+
+#### Perfiles y ejecución
+
+- Evaluar la calidad del diseño en los flujos afectados según las reglas del repositorio. Registrar la evidencia de las decisiones de cobertura y tratar las sugerencias de diseño como consultivas.
+- Dirigir los informes nuevos y la consolidación de paquetes a la cobertura agrupada del esquema 13. Las filas individuales quedan documentadas como formato histórico de los esquemas 11 y 12.
+
+### Fixed
+
+#### Reportes y entregas
+
+- Aplicar un límite de profundidad a la lectura de evidencia JSON al preparar y verificar comentarios compactos. Conservar el diagnóstico cuando la evidencia necesaria supera el límite en Python 3.12 y 3.14.
+
 ## 3.9.0 — 2026-12-01
 
 ### Added

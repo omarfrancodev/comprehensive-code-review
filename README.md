@@ -98,8 +98,8 @@ Las referencias operativas se agrupan por flujo, ejecución, contratos, archivo,
 - [Instalación y actualización](docs/installation.md): npx, ZIP, actualización y desinstalación.
 - [SKILL.md](SKILL.md): instrucciones operativas del agente y referencias canónicas.
 - [CHANGELOG.md](CHANGELOG.md): cambios de la skill.
-- [Release 3.9.0](https://github.com/omarfrancodev/comprehensive-code-review/releases/tag/v3.9.0), o [todas las releases](https://github.com/omarfrancodev/comprehensive-code-review/releases).
-- [Notas de 3.9.0](docs/releases/3.9.0.md).
+- [Release 3.10.0](https://github.com/omarfrancodev/comprehensive-code-review/releases/tag/v3.10.0), o [todas las releases](https://github.com/omarfrancodev/comprehensive-code-review/releases).
+- [Notas de 3.10.0](docs/releases/3.10.0.md).
 
 ## Contribuciones
 
