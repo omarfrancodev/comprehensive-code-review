@@ -52,12 +52,11 @@ def disclosure_view(record, context, sources, *, _legacy=False):
     if expected is None:
         # A sidecar/catalog's own hash assertion is not an initial snapshot anchor.
         # Standalone publication requires verifiable Git objects at scope.head.
-        import json
-        from ccr.contracts.check_disclosure import _git_membership
+        from ccr.contracts.check_disclosure import _git_membership, _read
         for row in context.get('checks', []):
             if row.get('resources'):
-                raw = sources.get(row.get('execution_reference'))
-                execution = json.loads(raw) if isinstance(raw, bytes) else {}
+                reference = row.get('execution_reference')
+                execution = _read(sources, reference)[1] if isinstance(sources.get(reference), bytes) else {}
                 proved = set()
                 for resource in execution.get('resources', []):
                     try:
