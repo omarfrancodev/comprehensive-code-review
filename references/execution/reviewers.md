@@ -65,7 +65,7 @@ For a guided reusable MR/PR result, return the compact inventory of complete Git
 
 ## Dimension decisions and check ownership
 
-Each brief identifies the assigned dimension IDs from review-areas.md, concrete flows, hypotheses and expected evidence. Workers record inspected/pending/not-applicable decisions in existing packet text; the coordinator persists every dimension explicitly in final 12. Assigning a dimension is not evidence that it was inspected. Allocate a canonical check ID and declare its purpose before capture; give shared checks one executor and reference the same ledger entry from every relevant finding. Purpose asks what is verified, result states what happened, and the finding explains the problem/impact. Preserve one finding per cause even when many dimensions or checks contribute evidence.
+Each brief identifies the assigned dimension IDs from review-areas.md, concrete flows, hypotheses and expected evidence. Workers record inspected/pending/not-applicable decisions in existing packet text; the coordinator records each dimension through [schema 13 coverage groups](../contracts/result-contract.md#schema-13-shared-evidence-and-grouped-coverage). Assigning a dimension is not evidence that it was inspected. Allocate a canonical check ID and declare its purpose before capture; give shared checks one executor and reference the same ledger entry from every relevant finding. Purpose asks what is verified, result states what happened, and the finding explains the problem/impact. Preserve one finding per cause even when many dimensions or checks contribute evidence.
 
 ## Final batches in schema 12
 
