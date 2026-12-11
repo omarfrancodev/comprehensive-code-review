@@ -1,6 +1,6 @@
 # Contract, integration and data dimensions
 
-Load this reference only when an affected interface or persisted state makes contract (C) or data (D) questions material. Keep these prompts in existing brief/evidence text; final schema 11 records the decisions below, without automatic compatibility checks.
+Load this reference only when an affected interface or persisted state makes contract (C) or data (D) questions material. Keep these prompts in existing brief and evidence text. Record the decisions in [schema 13 coverage groups](../contracts/result-contract.md#schema-13-shared-evidence-and-grouped-coverage).
 
 ## C — Contracts and integration
 
