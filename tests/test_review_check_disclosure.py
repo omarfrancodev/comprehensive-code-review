@@ -266,6 +266,34 @@ class DisclosureTests(unittest.TestCase):
                 self.assertEqual(view['checks'][0]['mode'], 'explanation')
                 self.assertIsNone(view['checks'][0]['command'])
 
+    def test_disclosure_validator_reports_over_depth_referenced_evidence(self):
+        from ccr.contracts.check_disclosure import MAX_JSON_DEPTH, validate_check_disclosure
+
+        bundle = fixture()
+        disclosure, _ = self.build(bundle)
+        record, identity, _, sources = bundle
+        reference = disclosure['checks'][0]['execution_reference']
+        depth = MAX_JSON_DEPTH + 1
+        sources[reference] = b'[' * depth + b'null' + b']' * depth
+
+        from ccr.reporting.check_disclosure import disclosure_view
+
+        errors = validate_check_disclosure(record, disclosure, sources, identity)
+        self.assertTrue(any('JSON depth limit' in error for error in errors), errors)
+        with self.assertRaisesRegex(ValueError, 'JSON depth limit'):
+            disclosure_view(record, disclosure, sources)
+
+    def test_json_depth_bound_ignores_delimiters_inside_strings(self):
+        from ccr.contracts.check_disclosure import MAX_JSON_DEPTH, _bounded_loads
+
+        content = {'labels': ['quoted delimiters: "[{}]"'] * MAX_JSON_DEPTH}
+        for encoding in ('utf-8', 'utf-16', 'utf-32'):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(_bounded_loads(json.dumps(content).encode(encoding)), content)
+                deep = ("[" * (MAX_JSON_DEPTH + 1) + "null" + "]" * (MAX_JSON_DEPTH + 1))
+                with self.assertRaisesRegex(RecursionError, 'JSON depth limit'):
+                    _bounded_loads(deep.encode(encoding))
+
     def test_bare_private_fixture_is_omitted_and_known_selector_preserved(self):
         _, view = self.build(fixture(['python', 'tests/test_queue.py', '-k', 'retry', '--fixture', 'private_input.json']))
         self.assertEqual(view['checks'][0]['mode'], 'mixed')

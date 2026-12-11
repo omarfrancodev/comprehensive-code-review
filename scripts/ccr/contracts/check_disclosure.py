@@ -45,6 +45,7 @@ ROW_FIELDS = {'id', 'command_sha256', 'execution_reference', 'mode', 'command', 
 RESOURCE_FIELDS = {'path', 'revision', 'project_sha256', 'executed_sha256'}
 EXPLANATION_COMMAND = '[comprobación explicada; comando no acreditado]'
 MAX_BYTES = 1024 * 1024
+MAX_JSON_DEPTH = 1000
 _JSON_SPACE = re.compile(r'[ \t\r\n]*')
 _JSON_BOUNDARY = re.compile(r'["{}\[\]]')
 _JSON_CLOSERS = {'[': ']', '{': '}'}
@@ -77,13 +78,38 @@ def _relative(value):
     return value
 
 
+def _bounded_loads(raw, **options):
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode(json.detect_encoding(raw), 'surrogatepass')
+    # A count of opening delimiters is a cheap upper bound. Inspect actual
+    # nesting only when that count can exceed the publication limit.
+    if isinstance(raw, str) and raw.count('[') + raw.count('{') > MAX_JSON_DEPTH:
+        decoder = json.JSONDecoder()
+        depth = position = 0
+        while match := _JSON_BOUNDARY.search(raw, position):
+            token = match.group()
+            position = match.end()
+            if token == '"':
+                _, position = decoder.raw_decode(raw, match.start())
+            elif token in _JSON_CLOSERS:
+                depth += 1
+                if depth > MAX_JSON_DEPTH:
+                    raise RecursionError('selected evidence exceeds the JSON depth limit')
+            else:
+                depth -= 1
+    return json.loads(raw, **options)
+
+
 def _read(sources, reference):
     if not isinstance(reference, str) or not reference.startswith('evidence/') or _relative(reference) is None:
         raise ValueError('disclosure requires a selected safe evidence reference')
     raw = sources.get(reference)
     if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
         raise ValueError('disclosure selected evidence is missing or exceeds its bound')
-    return raw, json.loads(raw.decode('utf-8'))
+    try:
+        return raw, _bounded_loads(raw.decode('utf-8'))
+    except RecursionError as exc:
+        raise ValueError('disclosure selected evidence exceeds the JSON depth limit') from exc
 
 
 def _ignore_auxiliary_number(_token):
@@ -148,7 +174,7 @@ def _auxiliary_observations(sources):
     """Read optional redaction inputs independently of referenced proof."""
     for raw in sources.values():
         try:
-            item = json.loads(raw, parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
+            item = _bounded_loads(raw, parse_int=_ignore_auxiliary_number, parse_float=_ignore_auxiliary_number)
         except RecursionError as exc:
             if not _root_may_supply_argv(raw):
                 continue
