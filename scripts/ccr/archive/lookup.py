@@ -240,24 +240,18 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
     search_complete = True
     has_more = False
     last = None
-    primary = None
+    readable_roots = []
     for index in range(start_root, 2 if automatic else 1):
         try:
             root = local_output_root(repo) if index else select_output_root(repo, archive_root)
             if root is None:  # A bare main repository has no local archive.
                 continue
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             if not automatic:
                 raise
             search_complete = False
             continue
-        except ValueError:
-            if not index:
-                raise
-            search_complete = False
-            continue
-        if not index:
-            primary = root
+        readable_roots.append(root)
         for key, candidate in _scan_candidates(
                 root, repo_group, identity, scope, current_inputs, logical, exact_group, legacy_prefix,
                 after if index == start_root else None):
@@ -277,8 +271,10 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
         next_cursor = _cursor_encode(repo_group, scope_digest, group_name, run_name)
         if index:
             next_cursor = LOCAL_CURSOR_PREFIX + next_cursor
-    history_truncated = (include_history and cursor is None
-                         and _add_history(primary, repo_group, logical, candidates, limit))
+    history_truncated = False
+    if include_history and cursor is None:
+        for root in readable_roots:
+            history_truncated |= _add_history(root, repo_group, logical, candidates, limit)
     return {'schema_version': 1, 'candidates': candidates, 'next_cursor': next_cursor,
             'truncated': has_more or history_truncated, 'search_complete': search_complete}
 
@@ -347,37 +343,34 @@ def _scan_candidates(root, repo_group, identity, scope, current_inputs, logical,
 
 
 def _add_history(root, repo_group, logical, candidates, limit):
-    history_truncated = False
-    if root is not None:
-        history_root = root / '.historical' / repo_group
-        if history_root.is_dir():
-            try:
-
-                history_dirs = sorted(history_root.iterdir(), key=lambda path: path.name)
-                for history_dir in history_dirs:
-                    if not history_dir.is_dir():
-                        continue
-                    try:
-                        verified = history_ops.verify_history(history_dir)
-                        consultation = verified['consultation']
-                        prior_scope = consultation.get('scope')
-                        prior_logical = review_layout.logical_scope(prior_scope)
-                        if prior_logical['identity'] != logical['identity']:
-                            continue
-                        row = {'kind': 'historical_port', 'history_dir': str(history_dir),
-                               'port_id': verified['port_id'], 'scope': prior_scope,
-                               'integrity': 'verified_package', 'applicability': 'unknown',
-                               'actions': [_action('show_history', 'Show as historical consultation; freshness is unknown.')]}
-                        if len(candidates) >= limit:
-                            history_truncated = True
-                            break
-                        candidates.append(row)
-                    except (OSError, ValueError, TypeError, KeyError):
-                        # Invalid packages are not surfaced as usable historical results.
-                        continue
-            except OSError:
-                history_truncated = True
-    return history_truncated
+    try:
+        history_root = safe_path(root / '.historical' / repo_group)
+        history_dirs = sorted(history_root.iterdir(), key=lambda path: path.name)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    for history_dir in history_dirs:
+        try:
+            if not history_dir.is_dir():
+                continue
+            verified = history_ops.verify_history(history_dir)
+            consultation = verified['consultation']
+            prior_scope = consultation.get('scope')
+            prior_logical = review_layout.logical_scope(prior_scope)
+            if prior_logical['identity'] != logical['identity']:
+                continue
+            if len(candidates) >= limit:
+                return True
+            candidates.append({
+                'kind': 'historical_port', 'history_dir': str(history_dir),
+                'port_id': verified['port_id'], 'scope': prior_scope,
+                'integrity': 'verified_package', 'applicability': 'unknown',
+                'actions': [_action('show_history', 'Show as historical consultation. Freshness is unknown.')],
+            })
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return False
 
 
 def select_latest(repo, scope, *, current_inputs, logical_scope_input=None, archive_root=None, max_scan=10000):

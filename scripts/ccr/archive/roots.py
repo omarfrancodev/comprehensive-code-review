@@ -2,16 +2,21 @@
 import errno
 import os
 from pathlib import Path
+import stat
 import tempfile
 
-from ccr.archive.reader import check_output_root, local_output_root, preferred_output_path, uses_default_root
+from ccr.archive.reader import (
+    check_output_root, local_output_root, preferred_output_path, select_output_root, uses_default_root,
+)
+from ccr.execution.locks import run_locks
+from ccr.shared.encoding import archive_bytes
 from ccr.shared.git import git
-from ccr.shared.json_io import read_bounded
+from ccr.shared.json_io import atomic_write, read_json
 from ccr.shared.paths import contains, safe_path
 
 
 UNAVAILABLE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC,
-               errno.ENOENT, errno.ENOTDIR, errno.EEXIST, errno.ENAMETOOLONG}
+               errno.ENOENT, errno.ENOTDIR, errno.EEXIST, errno.ENAMETOOLONG, errno.EIO}
 if hasattr(errno, 'EDQUOT'):
     UNAVAILABLE.add(errno.EDQUOT)
 
@@ -34,8 +39,13 @@ def _probe_writes(directory):
 
 def _ignore_local_archive(root):
     container = safe_path(root.parent)
-    if git(container.parent, 'ls-files', '--cached', '--', container.name + '/'):
+    checkout = container.parent
+    if git(checkout, 'ls-files', '--cached', '--', container.name + '/'):
         raise ValueError('local archive directory contains tracked files: ' + str(container))
+    archive_path = root.relative_to(checkout).as_posix() + '/'
+    check_ignore = ('check-ignore', '-q', '--', archive_path)
+    if git(checkout, *check_ignore, optional=True) is not None:
+        return
     ignore = safe_path(container / '.gitignore')
     if not ignore.exists():
         container.mkdir(parents=True, exist_ok=True)
@@ -54,20 +64,20 @@ def _ignore_local_archive(root):
         finally:
             if pending is not None:
                 pending.unlink(missing_ok=True)
-    if read_bounded(ignore, 3) not in (b'*\n', b'*\r\n'):
-        raise ValueError('local archive requires an archive-wide ignore rule: ' + str(ignore))
+    if git(checkout, *check_ignore, optional=True) is None:
+        raise ValueError('Git must ignore the local archive directory: ' + str(root))
 
 
 def _has_reservation(root, group, name):
     try:
         safe_path(root / group / name).lstat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
     return True
 
 
-def select_writable_root(repo, output_root, group, *, reservation=None, temporary_paths=()):
-    """Pin a fresh writable root or replay an existing compact reservation in place."""
+def select_writable_root(repo, output_root, group, *, temporary_paths=()):
+    """Probe the preferred root and, for automatic writes, the local fallback."""
     automatic = uses_default_root(output_root)
     source = 'default' if automatic else 'explicit' if output_root is not None else 'CCR_ARTIFACTS_DIR'
     attempts = []
@@ -91,37 +101,14 @@ def select_writable_root(repo, output_root, group, *, reservation=None, temporar
             if contains(root, path) or contains(path, root):
                 raise ValueError('user checkout and retained archive cannot be temporary resources')
 
-    # A visible compact reservation wins over a root that has become writable again.
-    if reservation is not None:
-        matches = []
-        if primary is not None:
-            try:
-                if _has_reservation(primary, group, reservation):
-                    matches.append(primary)
-            except OSError as exc:
-                if not automatic or exc.errno not in UNAVAILABLE:
-                    raise
-        if automatic:
-            try:
-                local = local_output_root(repo)
-                if local is not None and _has_reservation(local, group, reservation):
-                    matches.append(local)
-            except (OSError, ValueError):
-                pass  # Unavailable local lookup does not block the primary.
-        if len(matches) > 1:
-            raise ValueError('compact operation has reservations in both archive roots. Choose its exact root')
-        if matches:
-            check_resources(matches[0])
-            return matches[0]
-
     if primary is not None:
+        check_resources(primary)
         try:
-            check_resources(primary)
             _probe_writes(safe_path(primary / group))
             return primary
         except OSError as exc:
             attempts.append({'source': source, 'path': str(primary), 'error': str(exc)})
-            if not automatic or exc.errno not in UNAVAILABLE:
+            if not automatic:
                 raise ArchiveLocationError(attempts) from exc
 
     path = None
@@ -137,3 +124,50 @@ def select_writable_root(repo, output_root, group, *, reservation=None, temporar
     except (OSError, ValueError) as exc:
         attempts.append({'source': 'local', 'path': str(path or repo), 'error': str(exc)})
         raise ArchiveLocationError(attempts) from exc
+
+
+def compact_output_root(repo, output_root, group, reservation):
+    """Arbitrate the root of one automatic compact operation before it reserves a run."""
+    local = local_output_root(repo) if uses_default_root(output_root) else None
+    if local is None:
+        primary = select_output_root(repo, output_root)
+        if _has_reservation(primary, group, reservation):
+            return primary
+        return select_writable_root(repo, output_root, group)
+
+    local = safe_path(local)
+    _ignore_local_archive(local)
+    operation_dir = safe_path(local / '.compact-routes' / reservation)
+    operation_dir.mkdir(parents=True, exist_ok=True)
+    receipt = operation_dir / 'root.json'
+    with run_locks([operation_dir]):
+        try:
+            if not stat.S_ISREG(receipt.lstat().st_mode):
+                raise ValueError('compact archive routing receipt must be a regular file: ' + str(receipt))
+            pin = read_json(receipt, max_bytes=64 * 1024)
+        except FileNotFoundError:
+            # A legacy reservation can precede the routing receipt. Both roots
+            # must be inspectable before treating the reservation as absent.
+            return _pin_compact_root(repo, group, reservation, local, receipt)
+        fields = {'schema_version', 'reservation', 'archive_root'}
+        if (not isinstance(pin, dict) or set(pin) != fields or pin['schema_version'] != 1
+                or pin['reservation'] != reservation or not isinstance(pin['archive_root'], str)):
+            raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
+        pinned = Path(pin['archive_root'])
+        if pinned == local:
+            return local
+        primary = select_output_root(repo)
+        if pinned != primary:
+            raise ValueError('compact operation belongs to a different archive root: ' + str(pinned))
+        return primary
+
+
+def _pin_compact_root(repo, group, reservation, local, receipt):
+    primary = select_output_root(repo)
+    matches = [root for root in (primary, local) if _has_reservation(root, group, reservation)]
+    if len(matches) > 1:
+        raise ValueError('compact operation has existing reservations in both archive roots')
+    root = matches[0] if matches else select_writable_root(repo, None, group)
+    atomic_write(receipt, archive_bytes({'schema_version': 1, 'reservation': reservation,
+                                         'archive_root': str(root)}))
+    return root

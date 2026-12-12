@@ -1,18 +1,22 @@
 """Archive preparation verifies writable destinations before allocating a run."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import errno
 import io
 import json
 import os
 from pathlib import Path
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 import test_review_artifacts as archive_tests
 import test_review_compact_archive as compact_tests
-from ccr.archive import compact, lifecycle, lookup, roots
+from ccr.archive import compact, history, lifecycle, lookup, roots
+from ccr.archive.reader import _repository_group
 from ccr.cli import artifacts
-from ccr.shared.git import git
+from ccr.execution.locks import LockConflictError
+from ccr.shared.git import git, repository_identity
 from recovery_fixtures import selection_input
 from test_review_coverage13 import record13
 
@@ -58,6 +62,14 @@ class ArchiveLocationTests(unittest.TestCase):
     def prepare(self, repo=None):
         return Path(lifecycle.prepare(repo or self.repo, self.scope, '3.10.0', 'codex',
                     profile_input=selection_input()))
+
+    def reserve_compact(self, operation, output_root=None):
+        scope = record13()['scope']
+        inputs = {'scope': scope, 'sources': {}, 'source_set_complete': True}
+        return compact.prepare_compact(output_root, repository_identity(self.repo), scope, None,
+            inputs, {'mode': 'compact', 'reason': 'Bounded review'}, operation,
+            profile_input=selection_input('focused', 'explicit'), skill_version='3.10.0', harness='codex',
+            repo=self.repo)
 
     def invoke(self, command, scope, *extra, output_root=None):
         scope_path = self.write('cli-scope.json', scope)
@@ -184,3 +196,128 @@ class ArchiveLocationTests(unittest.TestCase):
                                       [local_run, another_local])
                 self.assertEqual(lookup.select_latest(self.repo, scope, current_inputs=inputs)['status'],
                                  'incomplete_search')
+
+
+    def test_unreadable_global_root_cannot_duplicate_pinned_or_legacy_reservations(self):
+        original = Path.lstat
+
+        def inaccessible(path):
+            if path == self.global_root or self.global_root in path.parents:
+                raise PermissionError(errno.EACCES, 'harness denied reservation reads', path)
+            return original(path)
+
+        with self.default_home():
+            for operation, initial_root in (('pinned', None), ('legacy', self.global_root)):
+                with self.subTest(operation=operation):
+                    initial = self.reserve_compact(operation, initial_root)
+                    self.assertEqual(Path(initial['run_dir']).parents[2], self.global_root)
+                    with patch.object(Path, 'lstat', inaccessible):
+                        with self.assertRaisesRegex(PermissionError, 'denied reservation reads'):
+                            self.reserve_compact(operation)
+                    self.assertEqual(list(self.local_root.rglob('prepared.json')), [])
+                    self.assertEqual(self.reserve_compact(operation), initial)
+
+    def test_compact_reports_unresolvable_home_while_full_can_use_the_local_root(self):
+        scope = record13()['scope']
+        selection = self.write('compact-selection.json', {'mode': 'compact', 'reason': 'Bounded review'})
+        with self.default_home(), patch.object(Path, 'home', side_effect=RuntimeError('missing home')):
+            code, failure = self.invoke('prepare-compact', scope, '--selection-input', selection,
+                                        '--operation-id', 'unknown-home')
+            self.assertEqual(code, 1)
+            self.assertIn('home directory cannot be resolved', failure['error'])
+            self.assertEqual(list(self.local_root.rglob('prepared.json')), [])
+            self.assertEqual(self.prepare().parents[2], self.local_root)
+
+    def test_competing_automatic_operations_cannot_choose_different_roots(self):
+        probing = Event()
+        proceed = Event()
+        real = roots._probe_writes
+
+        def hold_primary(directory):
+            if self.global_root in directory.parents:
+                if probing.is_set():
+                    raise PermissionError(errno.EACCES, 'other harness cannot write to home', directory)
+                probing.set()
+                if not proceed.wait(20):
+                    raise RuntimeError('competing test operation timed out')
+            return real(directory)
+
+        with self.default_home(), patch.object(roots, '_probe_writes', side_effect=hold_primary):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                first = pool.submit(self.reserve_compact, 'concurrent')
+                try:
+                    self.assertTrue(probing.wait(20))
+                    with self.assertRaises(LockConflictError):
+                        self.reserve_compact('concurrent')
+                finally:
+                    proceed.set()
+                winner = first.result(timeout=20)
+            self.assertEqual(self.reserve_compact('concurrent'), winner)
+        self.assertEqual(Path(winner['run_dir']).parents[2], self.global_root)
+        self.assertEqual(list(self.local_root.rglob('prepared.json')), [])
+
+    def test_local_root_preserves_an_existing_effective_ignore_rule(self):
+        ignore = self.local_root.parent / '.gitignore'
+        ignore.parent.mkdir()
+        original = b'# Keep internal reviews private\n*\n'
+        ignore.write_bytes(original)
+        with self.default_home(), self.deny_writes(self.global_root):
+            self.assertEqual(self.prepare().parents[2], self.local_root)
+        self.assertEqual(ignore.read_bytes(), original)
+        self.assertEqual(git(self.repo, 'status', '--short', '--untracked-files=all'), '')
+
+    def test_fsync_error_tries_local_only_for_an_automatic_root(self):
+        real = roots._probe_writes
+
+        def fail_fsync(directory):
+            if self.global_root in directory.parents:
+                with patch.object(roots.os, 'fsync', side_effect=OSError(errno.EIO, 'harness failed fsync')):
+                    return real(directory)
+            return real(directory)
+
+        with self.default_home(), patch.object(roots, '_probe_writes', side_effect=fail_fsync):
+            code, failure = self.invoke('prepare', self.read(self.scope), output_root=self.global_root)
+            self.assertEqual(code, 1)
+            self.assertEqual([attempt['source'] for attempt in failure['archive_attempts']], ['explicit'])
+            self.assertFalse(self.local_root.exists())
+            self.assertEqual(self.prepare().parents[2], self.local_root)
+
+    def test_rejected_home_still_lists_the_local_archive(self):
+        scope = self.read(self.scope)
+        original = lookup.select_output_root
+
+        def reject_home(repo, output_root=None):
+            if output_root is None:
+                raise ValueError('the global archive root traverses a reparse point')
+            return original(repo, output_root)
+
+        with self.default_home():
+            with self.deny_writes(self.global_root):
+                run = self.prepare()
+            with patch.object(lookup, 'select_output_root', side_effect=reject_home):
+                page = lookup.find_candidates(self.repo, scope)
+                explicit = lookup.find_candidates(self.repo, scope, archive_root=self.local_root)
+                inputs = {'scope': scope, 'sources': {}, 'source_set_complete': True}
+                latest = lookup.select_latest(self.repo, scope, current_inputs=inputs)
+        self.assertFalse(page['search_complete'])
+        self.assertTrue(explicit['search_complete'])
+        self.assertEqual(page['candidates'], explicit['candidates'])
+        self.assertEqual(Path(page['candidates'][0]['run_dir']), run)
+        self.assertEqual(latest['status'], 'incomplete_search')
+
+    def test_history_consults_both_roots_with_one_page_limit(self):
+        scope = self.read(self.scope)
+        repo_group = _repository_group(repository_identity(self.repo))
+        for root in (self.global_root, self.local_root):
+            (root / '.historical' / repo_group / 'valid-port').mkdir(parents=True)
+        package = {'port_id': 'HP-valid', 'consultation': {'scope': scope}}
+        with self.default_home(), patch.object(history, 'verify_history', return_value=package):
+            both = lookup.find_candidates(self.repo, scope, include_history=True)
+            limited = lookup.find_candidates(self.repo, scope, include_history=True, limit=1)
+            explicit = lookup.find_candidates(self.repo, scope, include_history=True, archive_root=self.local_root)
+        self.assertEqual([row['kind'] for row in both['candidates']], ['historical_port', 'historical_port'])
+        self.assertEqual(limited['candidates'], both['candidates'][:1])
+        self.assertTrue(limited['truncated'])
+        self.assertEqual(explicit['candidates'], both['candidates'][1:])
+        self.assertTrue(both['search_complete'])
+        self.assertFalse(both['truncated'])

@@ -1,5 +1,6 @@
 """Read and validate an owned archive without importing mutating services."""
 from datetime import datetime
+import errno
 import os
 import hashlib
 from pathlib import Path
@@ -97,7 +98,10 @@ def local_output_root(repo):
 def preferred_output_path(output_root):
     selected = output_root if output_root is not None else os.environ.get('CCR_ARTIFACTS_DIR')
     if selected is None:
-        return Path.home() / '.comprehensive-code-review' / 'reviews'
+        try:
+            return Path.home() / '.comprehensive-code-review' / 'reviews'
+        except RuntimeError as exc:
+            raise OSError(errno.ENOENT, 'the user home directory cannot be resolved') from exc
     if not selected:
         raise ValueError('CCR_ARTIFACTS_DIR is empty; specify a durable absolute root')
     return selected

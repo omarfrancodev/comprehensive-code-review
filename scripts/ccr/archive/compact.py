@@ -12,7 +12,7 @@ import sys
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
 from ccr.archive.reader import _repository_group
-from ccr.archive.roots import select_writable_root
+from ccr.archive.roots import compact_output_root
 from ccr.contracts.scope import require_scope
 from ccr.contracts.assessment import verify_sources as verify_assessment_sources
 from ccr.contracts.references import parse_reference, resolve_reference
@@ -150,7 +150,7 @@ def prepare_compact(root, repository_identity, scope, logical_scope_input, revie
     operation_hash = _digest({'operation_id': operation_id, 'logical_scope': logical['identity'],
                               'repository_identity': repository_identity})
     stage_name = '.compact-' + operation_hash[:32]
-    root = (select_writable_root(repo, root, group, reservation=stage_name)
+    root = (compact_output_root(repo, root, group, stage_name)
             if repo is not None else safe_path(root))
     group = safe_path(root / group)
     request = {'repository_identity': repository_identity, 'scope': copy.deepcopy(scope),
