@@ -2,6 +2,14 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
+## unreleased
+
+### Fixed
+
+#### Artefactos y contratos
+
+- Verificar la escritura antes de reservar una revisión y guardar los artefactos en el checkout principal en la misma ejecución si el destino global predeterminado es inaccesible. La búsqueda automática consulta ambas ubicaciones.
+
 ## 3.10.0 — 2026-12-11
 
 ### Changed

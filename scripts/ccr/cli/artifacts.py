@@ -17,6 +17,7 @@ from ccr.archive.lifecycle import (_CloseReplayChanged, _read_close_request, _re
                                    select_profile, validate)
 from ccr.archive.lookup import find_candidates, select_latest
 from ccr.archive.reader import load_run as _load_run
+from ccr.archive.roots import ArchiveLocationError
 from ccr.archive.resources import transfer_resources
 from ccr.archive.retention import _present_resources, retain
 from ccr.archive.restart import (_RestartCancellationUnavailable, abandon_restart,
@@ -283,7 +284,7 @@ def main(argv=None, *, prog=None):
     lookup = commands.add_parser('lookup', help='Find bounded prior-run candidates for one repository and scope')
     lookup.add_argument('--repo', required=True)
     lookup.add_argument('--scope-file', required=True)
-    lookup.add_argument('--archive-root', help='Explicit archive root; defaults to ~/.comprehensive-code-review/reviews')
+    lookup.add_argument('--archive-root', help='Explicit archive root; automatic lookup searches the home and local archives')
     lookup.add_argument('--current-inputs', help='Existing JSON with scope, source hashes and optional input identities')
     lookup.add_argument('--limit', type=int, default=20)
     lookup.add_argument('--cursor', help='Opaque continuation cursor returned by a previous lookup page')
@@ -406,15 +407,14 @@ def main(argv=None, *, prog=None):
                 controller=read_json(args.controller_input) if args.controller_input else None)
         elif args.command == 'prepare-compact':
             from ccr.archive.compact import prepare_compact
-            from ccr.archive.reader import select_output_root
             from ccr.shared.git import git, repository_identity
             repo = safe_path(git(args.repo, 'rev-parse', '--show-toplevel'))
-            result = prepare_compact(select_output_root(repo, args.output_root), repository_identity(repo),
+            result = prepare_compact(args.output_root, repository_identity(repo),
                 read_json(args.scope_file), read_json(args.logical_scope_input) if args.logical_scope_input else None,
                 read_json(args.current_inputs), read_json(args.selection_input), args.operation_id,
                 profile_input=read_json(args.profile_input), skill_version=args.skill_version, harness=args.harness,
                 harness_id=args.harness_id,
-                harness_source=read_json(args.harness_source_file) if args.harness_source_file else None)
+                harness_source=read_json(args.harness_source_file) if args.harness_source_file else None, repo=repo)
         elif args.command == 'bind-compact':
             from ccr.archive.compact import bind_compact_record
             if bool(args.session) != bool(args.output):
@@ -580,6 +580,8 @@ def main(argv=None, *, prog=None):
         return 0
     except (OSError, ValueError, TypeError, KeyError, WorkspaceError) as exc:
         detail = {'error': str(exc)}
+        if isinstance(exc, ArchiveLocationError):
+            detail['archive_attempts'] = exc.attempts
         if isinstance(exc, _RestartCancellationUnavailable):
             detail['cancellation_denial'] = exc.diagnostic()
         print(json.dumps(detail, ensure_ascii=False), file=sys.stderr)

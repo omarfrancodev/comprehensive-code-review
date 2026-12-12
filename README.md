@@ -76,7 +76,7 @@ El destino predeterminado es `<checkout-persistente>/docs/ccr/reviews/<alcance>/
 
 ## Archivo interno
 
-Por defecto se conserva en `<home>/.comprehensive-code-review/reviews/<repository-group>/<logical-scope-group>/<UTC-created>--<version-hint>--<run-id>/`, separado de las entregas y los temporales. Por ejemplo, las versiones de un MR comparten `mr-1010/`; cada ejecución muestra la fecha UTC, la cabeza revisada y su ID único en la carpeta. Los informes no reciben fechas adicionales.
+La raíz predeterminada es `<home>/.comprehensive-code-review/reviews/`. Si falla la escritura, la skill prueba `<checkout-principal>/.comprehensive-code-review/reviews/` en la misma ejecución. En cualquier raíz se conserva la estructura `<repository-group>/<logical-scope-group>/<UTC-created>--<version-hint>--<run-id>/`. Por ejemplo, las versiones de un MR comparten `mr-1010/`; cada ejecución muestra la fecha UTC, la cabeza revisada y su ID único en la carpeta. Los informes no reciben fechas adicionales.
 
 | Artefacto | Propósito |
 |---|---|

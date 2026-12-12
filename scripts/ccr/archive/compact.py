@@ -12,6 +12,7 @@ import sys
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
 from ccr.archive.reader import _repository_group
+from ccr.archive.roots import select_writable_root
 from ccr.contracts.scope import require_scope
 from ccr.contracts.assessment import verify_sources as verify_assessment_sources
 from ccr.contracts.references import parse_reference, resolve_reference
@@ -115,9 +116,8 @@ def _read_prepared(stage):
 
 
 def prepare_compact(root, repository_identity, scope, logical_scope_input, review_inputs, selection, operation_id,
-                    *, profile_input, skill_version, harness, harness_id=None, harness_source=None):
+                    *, profile_input, skill_version, harness, harness_id=None, harness_source=None, repo=None):
     """Reserve a compact run before discovery, replaying only an identical request."""
-    root = safe_path(root)
     require_scope(scope)
     logical = layout.logical_scope(scope, logical_scope_input)
     inputs = normalize_inputs(review_inputs)
@@ -146,16 +146,20 @@ def prepare_compact(root, repository_identity, scope, logical_scope_input, revie
         raise ValueError('compact skill version is required')
     producer = {'skill_version': skill_version, 'harness': harness,
                 **resolve(harness, harness_id, harness_source)}
-    group = safe_path(root / repository_group / layout.scope_group(logical))
+    group = Path(repository_group) / layout.scope_group(logical)
+    operation_hash = _digest({'operation_id': operation_id, 'logical_scope': logical['identity'],
+                              'repository_identity': repository_identity})
+    stage_name = '.compact-' + operation_hash[:32]
+    root = (select_writable_root(repo, root, group, reservation=stage_name)
+            if repo is not None else safe_path(root))
+    group = safe_path(root / group)
     request = {'repository_identity': repository_identity, 'scope': copy.deepcopy(scope),
                'logical_scope_input': copy.deepcopy(logical_scope_input), 'review_inputs': inputs,
                'selection': copy.deepcopy(selection), 'operation_id': operation_id,
                'archive_root': str(root), 'profile_input': copy.deepcopy(profile_input),
                'profile_selection': profile, 'producer': producer}
-    operation_hash = _digest({'operation_id': operation_id, 'logical_scope': logical['identity'],
-                              'repository_identity': repository_identity})
-    stage = safe_path(group / ('.compact-' + operation_hash[:32]))
-    group.mkdir(parents=True, exist_ok=True)
+    stage = safe_path(group / stage_name)
+
     def existing_reservation():
         path = safe_path(stage / 'prepared.json')
         if not path.is_file():
@@ -170,6 +174,7 @@ def prepare_compact(root, repository_identity, scope, logical_scope_input, revie
         return prepared
     if stage.exists():
         return existing_reservation()
+    group.mkdir(parents=True, exist_ok=True)
     created_at = datetime.now(timezone.utc).isoformat()
     run_id = secrets.token_hex(10)
     run = safe_path(group / layout.run_name(scope, created_at, run_id, logical_scope_input))

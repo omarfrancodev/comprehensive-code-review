@@ -76,21 +76,46 @@ def _validate_layout(run, manifest):
             raise ValueError('invalid archive layout: run directory differs from stored identity')
 
 
-def select_output_root(repo, output_root=None):
-    explicit = output_root is not None
-    selected = output_root if explicit else os.environ.get('CCR_ARTIFACTS_DIR')
+def uses_default_root(output_root):
+    return output_root is None and 'CCR_ARTIFACTS_DIR' not in os.environ
+
+
+def _worktree_listing(repo):
+    return _git(repo, 'worktree', 'list', '--porcelain', '-z')
+
+
+def local_output_root(repo):
+    first = _worktree_listing(repo).split(chr(0) * 2, 1)[0].split(chr(0))
+    entry, *attributes = first
+    if not entry.startswith('worktree '):
+        raise ValueError('Git did not identify the main checkout')
+    if 'bare' in attributes:
+        return None
+    return safe_path(entry[9:]) / '.comprehensive-code-review' / 'reviews'
+
+
+def preferred_output_path(output_root):
+    selected = output_root if output_root is not None else os.environ.get('CCR_ARTIFACTS_DIR')
     if selected is None:
-        selected = Path.home() / '.comprehensive-code-review' / 'reviews'
+        return Path.home() / '.comprehensive-code-review' / 'reviews'
     if not selected:
         raise ValueError('CCR_ARTIFACTS_DIR is empty; specify a durable absolute root')
-    root = safe_path(selected)
+    return selected
+
+
+def check_output_root(repo, path, *, explicit):
+    root = safe_path(path)
     if not explicit:
         checkouts = [safe_path(repo), skill_root()]
-        listing = _git(repo, 'worktree', 'list', '--porcelain')
-        checkouts.extend(safe_path(line[9:]) for line in listing.splitlines() if line.startswith('worktree '))
+        checkouts.extend(safe_path(entry[9:]) for entry in _worktree_listing(repo).split(chr(0))
+                         if entry.startswith('worktree '))
         if any(_contains(parent, root) for parent in checkouts):
             raise ValueError('the default/global archive root must be outside repository worktrees and skill installation')
     return root
+
+def select_output_root(repo, output_root=None):
+    return check_output_root(repo, preferred_output_path(output_root), explicit=output_root is not None)
+
 
 def load_run(run_dir):
     run = safe_path(run_dir)
