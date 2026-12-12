@@ -5,6 +5,7 @@ from datetime import datetime
 import hashlib
 import json
 import re
+import stat
 from pathlib import Path
 
 from ccr.archive import layout as review_layout
@@ -274,7 +275,9 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
     history_truncated = False
     if include_history and cursor is None:
         for root in readable_roots:
-            history_truncated |= _add_history(root, repo_group, logical, candidates, limit)
+            truncated, complete = _add_history(root, repo_group, logical, candidates, limit)
+            history_truncated |= truncated
+            search_complete &= complete
     return {'schema_version': 1, 'candidates': candidates, 'next_cursor': next_cursor,
             'truncated': has_more or history_truncated, 'search_complete': search_complete}
 
@@ -347,12 +350,13 @@ def _add_history(root, repo_group, logical, candidates, limit):
         history_root = safe_path(root / '.historical' / repo_group)
         history_dirs = sorted(history_root.iterdir(), key=lambda path: path.name)
     except FileNotFoundError:
-        return False
+        return False, True
     except (OSError, ValueError):
-        return True
+        return False, False
+    complete = True
     for history_dir in history_dirs:
         try:
-            if not history_dir.is_dir():
+            if not stat.S_ISDIR(history_dir.lstat().st_mode):
                 continue
             verified = history_ops.verify_history(history_dir)
             consultation = verified['consultation']
@@ -361,16 +365,19 @@ def _add_history(root, repo_group, logical, candidates, limit):
             if prior_logical['identity'] != logical['identity']:
                 continue
             if len(candidates) >= limit:
-                return True
+                return True, complete
             candidates.append({
                 'kind': 'historical_port', 'history_dir': str(history_dir),
                 'port_id': verified['port_id'], 'scope': prior_scope,
                 'integrity': 'verified_package', 'applicability': 'unknown',
                 'actions': [_action('show_history', 'Show as historical consultation. Freshness is unknown.')],
             })
-        except (OSError, ValueError, TypeError, KeyError):
-            continue
-    return False
+        except OSError:
+            complete = False
+        except (ValueError, TypeError, KeyError) as exc:
+            if isinstance(exc.__cause__, OSError):
+                complete = False
+    return False, complete
 
 
 def select_latest(repo, scope, *, current_inputs, logical_scope_input=None, archive_root=None, max_scan=10000):

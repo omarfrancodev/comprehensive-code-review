@@ -1,7 +1,9 @@
 """Verify the writable archive destination before reserving a new review."""
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -37,35 +39,52 @@ def _probe_writes(directory):
             os.fsync(probe.fileno())
 
 
+def _git_ignores_directory(checkout, directory):
+    pattern = directory.relative_to(checkout).as_posix() + '/'
+    return git(checkout, 'check-ignore', '-q', '--', pattern, optional=True) is not None
+
+
+def _install_ignore(ignore, contents):
+    ignore = safe_path(ignore)
+    if ignore.exists():
+        return
+    ignore.parent.mkdir(parents=True, exist_ok=True)
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=ignore.parent, prefix='.ignore-', delete=False) as stream:
+            pending = Path(stream.name)
+            stream.write(contents)
+        try:
+            if os.name == 'nt':
+                pending.rename(ignore)  # Windows refuses an existing target.
+            else:
+                os.link(pending, ignore)
+        except FileExistsError:
+            pass  # A concurrent preparation may have installed the same rule.
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
 def _ignore_local_archive(root):
     container = safe_path(root.parent)
     checkout = container.parent
     if git(checkout, 'ls-files', '--cached', '--', container.name + '/'):
         raise ValueError('local archive directory contains tracked files: ' + str(container))
-    archive_path = root.relative_to(checkout).as_posix() + '/'
-    check_ignore = ('check-ignore', '-q', '--', archive_path)
-    if git(checkout, *check_ignore, optional=True) is not None:
-        return
-    ignore = safe_path(container / '.gitignore')
-    if not ignore.exists():
-        container.mkdir(parents=True, exist_ok=True)
-        pending = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=container, prefix='.ignore-', delete=False) as stream:
-                pending = Path(stream.name)
-                stream.write(b'*\n')
-            try:
-                if os.name == 'nt':
-                    pending.rename(ignore)  # Windows refuses an existing target.
-                else:
-                    os.link(pending, ignore)
-            except FileExistsError:
-                pass  # A concurrent preparation may have installed the same rule.
-        finally:
-            if pending is not None:
-                pending.unlink(missing_ok=True)
-    if git(checkout, *check_ignore, optional=True) is None:
-        raise ValueError('Git must ignore the local archive directory: ' + str(root))
+    if not _git_ignores_directory(checkout, root):
+        _install_ignore(container / '.gitignore', b'/.gitignore\n/reviews/\n/.compact-routes/\n')
+        if not _git_ignores_directory(checkout, root):
+            raise ValueError('Git must ignore the local archive directory: ' + str(root))
+
+
+def _ignore_coordination_directory(checkout, operation_dir):
+    if not _git_ignores_directory(checkout, operation_dir.parent):
+        # An existing rule may cover reviews only. Keep it and ignore the
+        # contents of the helper-owned coordination directory independently.
+        _install_ignore(operation_dir.parent / '.gitignore', b'*\n')
+        lock_dir = operation_dir.parent / '.review-locks'
+        if not all(_git_ignores_directory(checkout, path) for path in (operation_dir, lock_dir)):
+            raise ValueError('Git must ignore compact coordination files: ' + str(operation_dir.parent))
 
 
 def _has_reservation(root, group, name):
@@ -126,48 +145,113 @@ def select_writable_root(repo, output_root, group, *, temporary_paths=()):
         raise ArchiveLocationError(attempts) from exc
 
 
-def compact_output_root(repo, output_root, group, reservation):
-    """Arbitrate the root of one automatic compact operation before it reserves a run."""
+def _compact_location_error(source, path, operation_id, error, allocation=None):
+    attempt = {'source': source, 'path': str(path), 'operation_id': operation_id, 'error': str(error)}
+    if allocation is not None:
+        attempt['review_id'] = 'CR-' + allocation['run_id']
+    return ArchiveLocationError([attempt])
+
+
+def compact_reservation_unavailable(stage, operation_id, allocation, error):
+    unavailable = _compact_location_error('pinned_reservation', stage, operation_id, error, allocation)
+    unavailable.attempts[0]['status'] = 'recoverable'
+    return unavailable
+
+
+def save_compact_route(receipt, operation_id, stage, root, allocation):
+    if receipt is not None:
+        try:
+            atomic_write(receipt, archive_bytes({'schema_version': 2, 'reservation': stage,
+                                                'archive_root': str(root), 'allocation': allocation}))
+        except OSError as exc:
+            raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
+
+
+def _read_compact_route(receipt, reservation):
+    try:
+        receipt = safe_path(receipt)
+        if not stat.S_ISREG(receipt.lstat().st_mode):
+            raise ValueError('compact archive routing receipt must be a regular file: ' + str(receipt))
+        pin = read_json(receipt, max_bytes=64 * 1024)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    fields = {'schema_version', 'reservation', 'archive_root'}
+    if (not isinstance(pin, dict) or pin.get('reservation') != reservation
+            or not isinstance(pin.get('archive_root'), str)):
+        raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
+    if pin.get('schema_version') == 1 and set(pin) == fields:
+        return pin
+    if pin.get('schema_version') == 2 and set(pin) == fields | {'allocation'}:
+        allocation = pin['allocation']
+        if (isinstance(allocation, dict)
+                and set(allocation) == {'run_id', 'created_at', 'prepared_sha256', 'published'}
+                and isinstance(allocation['created_at'], str) and type(allocation['published']) is bool
+                and re.fullmatch(r'[0-9a-f]{20}', str(allocation['run_id']))
+                and re.fullmatch(r'[0-9a-f]{64}', str(allocation['prepared_sha256']))):
+            return pin
+    raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
+
+
+@contextmanager
+def compact_output_route(repo, output_root, group, reservation, operation_id):
+    """Serialize automatic compact allocation in a shared checkout."""
+    if repo is None:
+        yield safe_path(output_root), None, None
+        return
+
     local = local_output_root(repo) if uses_default_root(output_root) else None
     if local is None:
         primary = select_output_root(repo, output_root)
-        if _has_reservation(primary, group, reservation):
-            return primary
-        return select_writable_root(repo, output_root, group)
+        root = (primary if _has_reservation(primary, group, reservation)
+                else select_writable_root(repo, output_root, group))
+        yield root, None, None
+        return
 
-    local = safe_path(local)
-    _ignore_local_archive(local)
-    operation_dir = safe_path(local / '.compact-routes' / reservation)
-    operation_dir.mkdir(parents=True, exist_ok=True)
-    receipt = operation_dir / 'root.json'
+    # The receipt must outlive loss of either archive root, including local reviews/.
+    receipt = local.parent / '.compact-routes' / reservation / 'root.json'
+    previous_receipt = local / '.compact-routes' / reservation / 'root.json'
+    try:
+        local = safe_path(local)
+        _ignore_local_archive(local)
+        operation_dir = safe_path(receipt.parent)
+        _ignore_coordination_directory(local.parent.parent, operation_dir)
+        operation_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
+
     with run_locks([operation_dir]):
+        read_path = receipt
         try:
-            if not stat.S_ISREG(receipt.lstat().st_mode):
-                raise ValueError('compact archive routing receipt must be a regular file: ' + str(receipt))
-            pin = read_json(receipt, max_bytes=64 * 1024)
-        except FileNotFoundError:
-            # A legacy reservation can precede the routing receipt. Both roots
-            # must be inspectable before treating the reservation as absent.
-            return _pin_compact_root(repo, group, reservation, local, receipt)
-        fields = {'schema_version', 'reservation', 'archive_root'}
-        if (not isinstance(pin, dict) or set(pin) != fields or pin['schema_version'] != 1
-                or pin['reservation'] != reservation or not isinstance(pin['archive_root'], str)):
-            raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
-        pinned = Path(pin['archive_root'])
-        if pinned == local:
-            return local
+            pin = _read_compact_route(receipt, reservation)
+            if pin is None:
+                read_path = previous_receipt
+                pin = _read_compact_route(previous_receipt, reservation)
+        except OSError as exc:
+            raise _compact_location_error('compact_coordination', read_path, operation_id, exc) from exc
+        if pin is None:
+            root = _unreserved_compact_root(repo, group, reservation, local)
+        else:
+            root = Path(pin['archive_root'])
+            if root != local:
+                try:
+                    primary = select_output_root(repo)
+                except (OSError, ValueError) as exc:
+                    raise compact_reservation_unavailable(root / group / reservation, operation_id,
+                                                          pin.get('allocation'), exc) from exc
+                if root != primary:
+                    raise compact_reservation_unavailable(root / group / reservation, operation_id,
+                                                          pin.get('allocation'), 'archive root changed')
+        yield root, receipt, pin
+
+
+def _unreserved_compact_root(repo, group, reservation, local):
+    # A legacy reservation can predate the receipt. A non-directory prefix
+    # cannot hold a reservation. Other read failures leave its state unknown.
+    try:
         primary = select_output_root(repo)
-        if pinned != primary:
-            raise ValueError('compact operation belongs to a different archive root: ' + str(pinned))
-        return primary
-
-
-def _pin_compact_root(repo, group, reservation, local, receipt):
-    primary = select_output_root(repo)
-    matches = [root for root in (primary, local) if _has_reservation(root, group, reservation)]
+    except NotADirectoryError:
+        primary = None
+    matches = [root for root in (primary, local) if root is not None and _has_reservation(root, group, reservation)]
     if len(matches) > 1:
         raise ValueError('compact operation has existing reservations in both archive roots')
-    root = matches[0] if matches else select_writable_root(repo, None, group)
-    atomic_write(receipt, archive_bytes({'schema_version': 1, 'reservation': reservation,
-                                         'archive_root': str(root)}))
-    return root
+    return matches[0] if matches else select_writable_root(repo, None, group)

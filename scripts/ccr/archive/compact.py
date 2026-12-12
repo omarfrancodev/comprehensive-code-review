@@ -12,7 +12,7 @@ import sys
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
 from ccr.archive.reader import _repository_group
-from ccr.archive.roots import compact_output_root
+from ccr.archive.roots import compact_output_route, compact_reservation_unavailable, save_compact_route
 from ccr.contracts.scope import require_scope
 from ccr.contracts.assessment import verify_sources as verify_assessment_sources
 from ccr.contracts.references import parse_reference, resolve_reference
@@ -150,37 +150,78 @@ def prepare_compact(root, repository_identity, scope, logical_scope_input, revie
     operation_hash = _digest({'operation_id': operation_id, 'logical_scope': logical['identity'],
                               'repository_identity': repository_identity})
     stage_name = '.compact-' + operation_hash[:32]
-    root = (compact_output_root(repo, root, group, stage_name)
-            if repo is not None else safe_path(root))
-    group = safe_path(root / group)
     request = {'repository_identity': repository_identity, 'scope': copy.deepcopy(scope),
                'logical_scope_input': copy.deepcopy(logical_scope_input), 'review_inputs': inputs,
                'selection': copy.deepcopy(selection), 'operation_id': operation_id,
-               'archive_root': str(root), 'profile_input': copy.deepcopy(profile_input),
+               'profile_input': copy.deepcopy(profile_input),
                'profile_selection': profile, 'producer': producer}
-    stage = safe_path(group / stage_name)
+    with compact_output_route(repo, root, group, stage_name, operation_id) as (root, receipt, pin):
+        request['archive_root'] = str(root)
+        return _reserve_compact(root / group, stage_name, operation_hash, request, logical, receipt, pin)
 
-    def existing_reservation():
-        path = safe_path(stage / 'prepared.json')
-        if not path.is_file():
-            raise ValueError('compact reservation is incomplete; preserve it for inspection')
-        try:
-            prepared = _read_prepared(stage)
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise ValueError('compact reservation is invalid; preserve it for inspection') from exc
-        if not isinstance(prepared, dict) or prepared.get('request') != request:
-            raise ValueError('compact operation already exists with different pinned inputs')
-        _validate_prepared(prepared)
+
+def _reserve_compact(group, stage_name, operation_hash, request, logical, receipt, pin):
+    operation_id = request['operation_id']
+    allocation = pin.get('allocation') if pin else None
+    stage = group / stage_name
+
+    def confirm(prepared, *, published):
+        identity = {'run_id': prepared['run_id'], 'created_at': prepared['created_at'],
+                    'prepared_sha256': _digest(prepared), 'published': published}
+        if allocation and any(identity[key] != allocation[key] for key in identity if key != 'published'):
+            raise ValueError('compact preparation differs from the coordinated reservation identity')
+        if identity != allocation:
+            save_compact_route(receipt, operation_id, stage_name, request['archive_root'], identity)
         return prepared
-    if stage.exists():
-        return existing_reservation()
+
+    try:
+        stage = safe_path(stage)
+        stage.lstat()
+    except FileNotFoundError as exc:
+        if pin and (allocation is None or allocation['published']):
+            raise compact_reservation_unavailable(stage, operation_id, allocation,
+                                                  'the existing reservation is unavailable') from exc
+    except OSError as exc:
+        if pin:
+            raise compact_reservation_unavailable(stage, operation_id, allocation, exc) from exc
+        raise
+    else:
+        try:
+            existing = _existing_compact_reservation(stage, request)
+        except OSError as exc:
+            if pin:
+                raise compact_reservation_unavailable(stage, operation_id, allocation, exc) from exc
+            raise
+        return confirm(existing, published=True)
+
+    # Normalize paths after creating the common group. Windows can resolve a
+    # partially created directory differently during concurrent preparations.
     group.mkdir(parents=True, exist_ok=True)
-    created_at = datetime.now(timezone.utc).isoformat()
-    run_id = secrets.token_hex(10)
-    run = safe_path(group / layout.run_name(scope, created_at, run_id, logical_scope_input))
+    group = safe_path(group)
+    stage = safe_path(group / stage_name)
+    created_at = allocation['created_at'] if allocation else datetime.now(timezone.utc).isoformat()
+    run_id = allocation['run_id'] if allocation else secrets.token_hex(10)
+    run = safe_path(group / layout.run_name(request['scope'], created_at, run_id, request['logical_scope_input']))
     prepared = {'schema_version': 1, 'request': request, 'logical_scope': logical,
                 'created_at': created_at, 'run_id': run_id, 'review_id': 'CR-' + run_id,
                 'run_dir': str(run), 'staging_dir': str(stage)}
+    confirm(prepared, published=False)
+    published = _publish_preparation(group, operation_hash, stage, prepared)
+    return confirm(published, published=True)
+
+
+def _existing_compact_reservation(stage, request):
+    try:
+        prepared = _read_prepared(stage)
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError('compact reservation is invalid; preserve it for inspection') from exc
+    if not isinstance(prepared, dict) or prepared.get('request') != request:
+        raise ValueError('compact operation already exists with different pinned inputs')
+    _validate_prepared(prepared)
+    return prepared
+
+
+def _publish_preparation(group, operation_hash, stage, prepared):
     temporary = safe_path(group / ('.compact-build-' + operation_hash[:16] + '-' + secrets.token_hex(8)))
     temporary.mkdir()
     target = safe_path(temporary / 'prepared.json')
@@ -195,7 +236,7 @@ def prepare_compact(root, repository_identity, scope, logical_scope_input, revie
         _publish_no_replace(temporary, stage)
     except OSError:
         if stage.exists():
-            winner = existing_reservation()
+            winner = _existing_compact_reservation(stage, prepared['request'])
             if temporary.exists():
                 _validate_payload_inventory(temporary, {'prepared.json', '.reservation.json'})
                 if (_read_prepared(temporary) != prepared

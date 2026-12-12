@@ -212,7 +212,8 @@ class ArchiveLocationTests(unittest.TestCase):
                     initial = self.reserve_compact(operation, initial_root)
                     self.assertEqual(Path(initial['run_dir']).parents[2], self.global_root)
                     with patch.object(Path, 'lstat', inaccessible):
-                        with self.assertRaisesRegex(PermissionError, 'denied reservation reads'):
+                        error_type = roots.ArchiveLocationError if initial_root is None else PermissionError
+                        with self.assertRaisesRegex(error_type, 'denied reservation reads'):
                             self.reserve_compact(operation)
                     self.assertEqual(list(self.local_root.rglob('prepared.json')), [])
                     self.assertEqual(self.reserve_compact(operation), initial)
@@ -321,3 +322,137 @@ class ArchiveLocationTests(unittest.TestCase):
         self.assertEqual(explicit['candidates'], both['candidates'][1:])
         self.assertTrue(both['search_complete'])
         self.assertFalse(both['truncated'])
+
+    def test_published_reservations_keep_their_ids_while_either_archive_is_missing(self):
+        with self.default_home():
+            global_prepared = self.reserve_compact('missing-global')
+            with self.deny_writes(self.global_root):
+                local_prepared = self.reserve_compact('missing-local')
+            for operation, root, prepared in (
+                    ('missing-global', self.global_root, global_prepared),
+                    ('missing-local', self.local_root, local_prepared)):
+                with self.subTest(root=root):
+                    parked = root.with_name('temporarily-moved')
+                    root.rename(parked)
+                    try:
+                        with self.assertRaises(roots.ArchiveLocationError) as error:
+                            self.reserve_compact(operation)
+                        attempt, = error.exception.attempts
+                        self.assertEqual(attempt['review_id'], prepared['review_id'])
+                        self.assertEqual(attempt['status'], 'recoverable')
+                        self.assertEqual(attempt['path'], prepared['staging_dir'])
+                        self.assertFalse(root.exists())
+                    finally:
+                        parked.rename(root)
+                    self.assertEqual(self.reserve_compact(operation), prepared)
+
+    def test_interrupted_allocation_resumes_with_the_original_identity(self):
+        with self.default_home():
+            with patch.object(compact, '_publish_no_replace', side_effect=OSError('interrupted publication')):
+                with self.assertRaisesRegex(OSError, 'interrupted publication'):
+                    self.reserve_compact('interrupted')
+            receipt, = (self.local_root.parent / '.compact-routes').rglob('root.json')
+            initial = self.read(receipt)['allocation']
+            self.assertFalse(initial['published'])
+            prepared = self.reserve_compact('interrupted')
+            self.assertEqual(prepared['run_id'], initial['run_id'])
+            self.assertEqual(prepared['created_at'], initial['created_at'])
+            self.assertEqual(self.read(receipt)['allocation'], dict(initial, published=True))
+
+    def test_published_stage_recovers_after_coordination_confirmation_fails(self):
+        real = roots.atomic_write
+
+        def interrupt_confirmation(receipt, data):
+            if json.loads(data)['allocation']['published']:
+                raise OSError(errno.EIO, 'confirmation failed')
+            return real(receipt, data)
+
+        with self.default_home():
+            with patch.object(roots, 'atomic_write', side_effect=interrupt_confirmation):
+                with self.assertRaisesRegex(roots.ArchiveLocationError, 'confirmation failed'):
+                    self.reserve_compact('publication-confirmation')
+            staged_file, = self.global_root.rglob('prepared.json')
+            published = self.read(staged_file)
+            self.assertEqual(self.reserve_compact('publication-confirmation'), published)
+            self.assertEqual(list(self.global_root.rglob('prepared.json')), [staged_file])
+
+    def test_existing_reviews_only_ignore_is_preserved_during_coordination(self):
+        ignore = self.local_root.parent / '.gitignore'
+        ignore.parent.mkdir()
+        rules = b'/.gitignore\n/reviews/\n'
+        ignore.write_bytes(rules)
+        with self.default_home():
+            self.reserve_compact('existing-rules')
+        self.assertEqual(ignore.read_bytes(), rules)
+        self.assertEqual(git(self.repo, 'status', '--porcelain', '--untracked-files=all'), '')
+
+    def test_default_ignore_leaves_untracked_sibling_visible(self):
+        note = self.local_root.parent / 'notes.txt'
+        note.parent.mkdir()
+        note.write_text('keep in working changes', encoding='utf-8')
+        with self.default_home():
+            result = self.reserve_compact('keeps-sibling')
+        self.assertEqual(Path(result['run_dir']).parents[2], self.global_root)
+        status = git(self.repo, 'status', '--porcelain', '--untracked-files=all')
+        self.assertEqual(status, '?? .comprehensive-code-review/notes.txt')
+
+    def test_compact_falls_back_when_global_prefix_is_a_regular_file(self):
+        prefix = self.global_root.parent
+        prefix.parent.mkdir(parents=True)
+        prefix.write_text('occupied', encoding='utf-8')
+        original = Path.lstat
+
+        def emulate_strict_not_directory(path):
+            if prefix in path.parents:
+                raise NotADirectoryError(errno.ENOTDIR, 'regular prefix', path)
+            return original(path)
+
+        with self.default_home(), patch.object(Path, 'lstat', emulate_strict_not_directory):
+            result = self.reserve_compact('occupied-prefix')
+        self.assertEqual(Path(result['run_dir']).parents[2], self.local_root)
+        self.assertEqual(prefix.read_text(encoding='utf-8'), 'occupied')
+
+    def test_historical_read_denial_marks_result_incomplete_without_losing_available_packages(self):
+        scope = self.read(self.scope)
+        repo_group = _repository_group(repository_identity(self.repo))
+        global_port = self.global_root / '.historical' / repo_group / 'visible'
+        local_port = self.local_root / '.historical' / repo_group / 'denied'
+        for path in (global_port, local_port):
+            path.mkdir(parents=True)
+
+        def verify(directory):
+            if directory == local_port:
+                try:
+                    raise PermissionError(errno.EACCES, 'denied historical package')
+                except PermissionError as exc:
+                    raise history.HistoryError('historical package could not be read') from exc
+            return {'port_id': 'HP-visible', 'consultation': {'scope': scope}}
+
+        original = Path.iterdir
+        def deny_group(path):
+            if path == local_port.parent:
+                raise PermissionError(errno.EACCES, 'denied historical group')
+            return original(path)
+
+        with self.default_home(), patch.object(history, 'verify_history', side_effect=verify):
+            results = [lookup.find_candidates(self.repo, scope, include_history=True)]
+            with patch.object(Path, 'iterdir', deny_group):
+                results.append(lookup.find_candidates(self.repo, scope, include_history=True))
+        for page in results:
+            self.assertFalse(page['search_complete'])
+            self.assertFalse(page['truncated'])
+            self.assertEqual([row['history_dir'] for row in page['candidates']], [str(global_port)])
+
+    def test_coordination_write_error_reports_operation_and_exact_path(self):
+        scope = record13()['scope']
+        selection = self.write('compact-selection.json', {'mode': 'compact', 'reason': 'Bounded review'})
+        with self.default_home(), patch.object(roots, 'atomic_write', side_effect=OSError(errno.EIO, 'fsync')) as writer:
+            code, failure = self.invoke('prepare-compact', scope, '--selection-input', selection,
+                                        '--operation-id', 'route-error')
+        self.assertEqual(code, 1)
+        attempt, = failure['archive_attempts']
+        self.assertEqual(attempt['source'], 'compact_coordination')
+        self.assertEqual(attempt['operation_id'], 'route-error')
+        self.assertEqual(attempt['path'], str(writer.call_args.args[0]))
+        self.assertNotIn('review_id', attempt)
+        self.assertFalse(list(self.global_root.rglob('prepared.json')))
