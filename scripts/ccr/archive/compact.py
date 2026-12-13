@@ -193,36 +193,46 @@ def _reserve_compact(group, stage_name, operation_hash, request, logical, receip
     except FileNotFoundError as exc:
         if pin and (allocation is None or allocation['phase'] in ('published', 'unknown')):
             raise unavailable('the existing reservation is unavailable') from exc
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         if pin:
             raise unavailable(exc) from exc
         raise
     else:
         try:
             existing = _existing_compact_reservation(stage, request)
-        except OSError as exc:
+            record(existing, 'published')
+        except ArchiveLocationError:
+            raise
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             if pin:
                 raise unavailable(exc) from exc
             raise
-        record(existing, 'published')
         return existing
 
-    resumed_build = None
-    if allocation and allocation['phase'] == 'publishing':
-        name = allocation['build']
-        if not name.startswith('.compact-build-' + operation_hash[:16] + '-'):
-            raise ValueError('compact publication build belongs to a different operation')
+    build = None
+    # A path recorded before building can be completed byte for byte.
+    # Once publishing has begun, only the original complete build is usable.
+    publishing = allocation is not None and allocation['phase'] == 'publishing'
+    build_name = allocation['build'] if allocation else None
+    build_prefix = '.compact-build-' + operation_hash[:16] + '-'
+    if build_name is not None:
+        build = group / build_name
+        if not build_name.startswith(build_prefix):
+            raise compact_reservation_unavailable(build, operation_id, allocation,
+                                                  'compact build belongs to a different operation')
+    if publishing:
         try:
-            resumed_build = safe_path(group / name)
-            resumed_build.lstat()
+            build = safe_path(build)
+            build.lstat()
         except OSError as exc:
-            # Atomic rename consumes the build. Without either endpoint, a
-            # possibly published stage can only be recovered at its original path.
+            # Atomic rename consumes the build. Do not recreate either end.
             raise unavailable('the publication stage and its original build are unavailable') from exc
+        except ValueError as exc:
+            raise compact_reservation_unavailable(build, operation_id, allocation, exc) from exc
 
     try:
         # Normalize paths after creating the common group on Windows.
-        if resumed_build is None:
+        if not publishing:
             group.mkdir(parents=True, exist_ok=True)
         group = safe_path(group)
         stage = safe_path(group / stage_name)
@@ -232,22 +242,32 @@ def _reserve_compact(group, stage_name, operation_hash, request, logical, receip
         prepared = {'schema_version': 1, 'request': request, 'logical_scope': logical,
                     'created_at': created_at, 'run_id': run_id, 'review_id': 'CR-' + run_id,
                     'run_dir': str(run), 'staging_dir': str(stage)}
-        if resumed_build is None:
-            record(prepared, 'allocated')
-            build = _build_preparation(group, operation_hash, prepared)
-            record(prepared, 'publishing', build.name)
+        if not publishing:
+            if build_name is None:
+                build_name = build_prefix + secrets.token_hex(8)
+            build = group / build_name
+            record(prepared, 'allocated', build_name)
+            _build_preparation(build, prepared, resume=receipt is not None)
+            record(prepared, 'publishing', build_name)
         else:
-            record(prepared, 'publishing', resumed_build.name)
-            _verify_preparation_build(resumed_build, prepared)
-            build = resumed_build
-        published = _publish_preparation(build, stage, prepared)
+            record(prepared, 'publishing', build.name)
+            _verify_preparation_build(build, prepared)
     except ArchiveLocationError:
         raise
-    except OSError as exc:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        if allocation is not None:
+            raise compact_publication_error(build or stage, operation_id, allocation, exc) from exc
+        raise
+
+    try:
+        published = _publish_preparation(build, stage, prepared)
+        record(published, 'published')
+    except ArchiveLocationError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         if allocation is not None:
             raise compact_publication_error(stage, operation_id, allocation, exc) from exc
         raise
-    record(published, 'published')
     return published
 
 
@@ -266,16 +286,14 @@ def _preparation_marker(prepared_bytes):
     return archive_bytes({'schema_version': 1, 'prepared_sha256': hashlib.sha256(prepared_bytes).hexdigest()})
 
 
-def _build_preparation(group, operation_hash, prepared):
-    temporary = safe_path(group / ('.compact-build-' + operation_hash[:16] + '-' + secrets.token_hex(8)))
-    temporary.mkdir()
+def _build_preparation(temporary, prepared, *, resume):
+    temporary = safe_path(temporary)
+    temporary.mkdir(exist_ok=resume)
+    if resume:
+        _validate_payload_inventory(temporary, {'prepared.json', '.reservation.json'})
     prepared_bytes = archive_bytes(prepared)
-    with safe_path(temporary / 'prepared.json').open('xb') as stream:
-        stream.write(prepared_bytes)
-        stream.flush()
-        os.fsync(stream.fileno())
+    _write_exact(temporary / 'prepared.json', prepared_bytes)
     _write_exact(temporary / '.reservation.json', _preparation_marker(prepared_bytes))
-    return temporary
 
 
 def _verify_preparation_build(temporary, prepared):

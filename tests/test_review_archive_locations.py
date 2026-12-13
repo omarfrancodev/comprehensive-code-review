@@ -492,7 +492,9 @@ class ArchiveLocationTests(unittest.TestCase):
     def test_first_explicit_allocation_is_also_visible_to_the_automatic_retry(self):
         with self.default_home():
             prepared = self.reserve_compact('explicit-first', self.local_root)
+            self.assertIn('prepared.json', git(self.repo, 'status', '--porcelain', '--untracked-files=all'))
             self.assertEqual(self.reserve_compact('explicit-first'), prepared)
+            self.assertEqual(git(self.repo, 'status', '--porcelain', '--untracked-files=all'), '')
 
     def test_ambiguous_publication_never_recreates_a_missing_root_or_group(self):
         real = roots.atomic_write
@@ -553,3 +555,108 @@ class ArchiveLocationTests(unittest.TestCase):
             finally:
                 parked.rename(stage)
             self.assertEqual(self.reserve_compact('legacy-pending'), prepared)
+
+    def test_overlapping_explicit_roots_are_rejected_without_creating_coordination(self):
+        coordination = self.local_root.parent / '.compact-routes'
+        with self.default_home():
+            for root in (self.repo, self.local_root.parent, coordination, coordination / 'archive'):
+                with self.subTest(root=root):
+                    with self.assertRaisesRegex(roots.ArchiveLocationError, 'overlaps') as blocked:
+                        self.reserve_compact('overlap', root)
+                    attempt, = blocked.exception.attempts
+                    self.assertEqual(attempt['path'], str(root))
+                    self.assertEqual(attempt['operation_id'], 'overlap')
+                    self.assertFalse(coordination.exists())
+
+    def test_preexisting_overlapping_receipt_reports_the_original_reservation(self):
+        root = self.local_root.parent
+        coordination = root / '.compact-routes'
+        with self.default_home():
+            prepared = self.reserve_compact('legacy-overlap', root, coordinated=False)
+            stage = Path(prepared['staging_dir'])
+            receipt = coordination / stage.name / 'root.json'
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(json.dumps({'schema_version': 3, 'archive_root': str(root),
+                'reservation': stage.name, 'allocation': {'run_id': prepared['run_id'],
+                'created_at': prepared['created_at'], 'prepared_sha256': compact._digest(prepared),
+                'phase': 'published', 'build': None}}), encoding='utf-8')
+            before = receipt.read_bytes()
+            with self.assertRaisesRegex(roots.ArchiveLocationError, 'overlaps') as blocked:
+                self.reserve_compact('legacy-overlap', root)
+            attempt, = blocked.exception.attempts
+            self.assertEqual(attempt['status'], 'recoverable')
+            self.assertEqual(attempt['path'], str(stage))
+            self.assertEqual(attempt['review_id'], prepared['review_id'])
+            self.assertEqual(receipt.read_bytes(), before)
+            self.assertEqual(self.read(stage / 'prepared.json'), prepared)
+
+    def test_transition_failure_reuses_one_build_until_publication(self):
+        real = roots.atomic_write
+
+        def interrupt_publishing(receipt, data):
+            if json.loads(data)['allocation']['phase'] == 'publishing':
+                raise OSError(errno.EIO, 'transition failed')
+            return real(receipt, data)
+
+        with self.default_home():
+            receipt = None
+            with patch.object(roots, 'atomic_write', side_effect=interrupt_publishing):
+                for _ in range(3):
+                    with self.assertRaisesRegex(roots.ArchiveLocationError, 'transition failed') as blocked:
+                        self.reserve_compact('retry-record')
+                    attempt, = blocked.exception.attempts
+                    receipt = Path(attempt['path'])
+                    allocation = self.read(receipt)['allocation']
+                    self.assertEqual(allocation['phase'], 'allocated')
+                    self.assertEqual(sorted(path.name for path in self.global_root.rglob('.compact-build-*')),
+                                     [allocation['build']])
+            prepared = self.reserve_compact('retry-record')
+            self.assertEqual(prepared['run_id'], allocation['run_id'])
+            self.assertEqual(self.read(receipt)['allocation']['phase'], 'published')
+            self.assertEqual(list(self.global_root.rglob('.compact-build-*')), [])
+
+    def test_retry_reconciles_a_build_when_receipt_write_had_already_taken_effect(self):
+        real = roots.atomic_write
+
+        def lose_acknowledgment(receipt, data):
+            real(receipt, data)
+            if json.loads(data)['allocation']['phase'] == 'publishing':
+                raise OSError(errno.EIO, 'transition acknowledgment lost')
+
+        with self.default_home():
+            with patch.object(roots, 'atomic_write', side_effect=lose_acknowledgment):
+                with self.assertRaisesRegex(roots.ArchiveLocationError, 'acknowledgment lost') as failure:
+                    self.reserve_compact('transition-ack')
+            attempt, = failure.exception.attempts
+            self.assertEqual(self.read(Path(attempt['path']))['allocation']['phase'], 'publishing')
+            prepared = self.reserve_compact('transition-ack')
+            self.assertEqual(prepared['review_id'], attempt['review_id'])
+            self.assertEqual(list(self.global_root.rglob('.compact-build-*')), [])
+
+    def test_corrupt_stage_and_build_report_the_assigned_identity(self):
+        with self.default_home():
+            prepared = self.reserve_compact('invalid-stage')
+            stage = Path(prepared['staging_dir'])
+            marker = stage / '.reservation.json'
+            marker.write_bytes(b'{broken')
+            with self.assertRaises(roots.ArchiveLocationError) as invalid:
+                self.reserve_compact('invalid-stage')
+            attempt, = invalid.exception.attempts
+            self.assertEqual(attempt['path'], str(stage))
+            self.assertEqual(attempt['review_id'], prepared['review_id'])
+            self.assertEqual(attempt['operation_id'], 'invalid-stage')
+            self.assertEqual(marker.read_bytes(), b'{broken')
+
+            with patch.object(compact, '_publish_no_replace', side_effect=OSError(errno.EIO, 'rename failed')):
+                with self.assertRaises(roots.ArchiveLocationError) as interrupted:
+                    self.reserve_compact('invalid-build')
+            build, = self.global_root.rglob('.compact-build-*')
+            manifest = build / 'prepared.json'
+            manifest.write_bytes(b'{broken')
+            with self.assertRaises(roots.ArchiveLocationError) as invalid:
+                self.reserve_compact('invalid-build')
+            attempt, = invalid.exception.attempts
+            self.assertEqual(attempt['path'], str(build))
+            self.assertEqual(attempt['review_id'], interrupted.exception.attempts[0]['review_id'])
+            self.assertEqual(attempt['operation_id'], 'invalid-build')
+            self.assertEqual(manifest.read_bytes(), b'{broken')

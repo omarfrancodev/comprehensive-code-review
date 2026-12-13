@@ -165,7 +165,7 @@ def compact_publication_error(stage, operation_id, allocation, error):
 def save_compact_route(receipt, operation_id, stage, root, allocation, *, existing_allocation):
     if receipt is not None:
         try:
-            atomic_write(receipt, archive_bytes({'schema_version': 3, 'reservation': stage,
+            atomic_write(receipt, archive_bytes({'schema_version': 4, 'reservation': stage,
                                                 'archive_root': str(root), 'allocation': allocation}))
         except OSError as exc:
             raise _compact_location_error('compact_coordination', receipt, operation_id, exc,
@@ -187,7 +187,7 @@ def _read_compact_route(receipt, reservation):
     version = pin.get('schema_version')
     if version == 1 and set(pin) == fields:
         return pin
-    if version in (2, 3) and set(pin) == fields | {'allocation'}:
+    if version in (2, 3, 4) and set(pin) == fields | {'allocation'}:
         allocation = pin['allocation']
         identity_fields = {'run_id', 'created_at', 'prepared_sha256'}
         state_fields = {'published'} if version == 2 else {'phase', 'build'}
@@ -201,16 +201,39 @@ def _read_compact_route(receipt, reservation):
                 pin['allocation'].update(
                     phase='published' if allocation['published'] else 'unknown', build=None)
                 return pin
-            if version == 3 and _valid_compact_phase(allocation):
+            if version in (3, 4) and _valid_compact_phase(allocation, version):
                 return pin
     raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
 
 
-def _valid_compact_phase(allocation):
+def _valid_compact_phase(allocation, version):
     phase, build = allocation['phase'], allocation['build']
-    if phase == 'publishing':
-        return isinstance(build, str) and bool(re.fullmatch(r'\.compact-build-[0-9a-f]{16}-[0-9a-f]{16}', build))
+    if phase == 'publishing' or (phase == 'allocated' and version == 4):
+        return isinstance(build, str) and bool(re.fullmatch(r'[.]compact-build-[0-9a-f]{16}-[0-9a-f]{16}', build))
     return phase in ('allocated', 'published') and build is None
+
+
+def _compact_route_pin(receipt, previous_receipt, reservation, operation_id):
+    for path in (receipt, previous_receipt):
+        try:
+            pin = _read_compact_route(path, reservation)
+        except OSError as exc:
+            raise _compact_location_error('compact_coordination', path, operation_id, exc) from exc
+        if pin is not None:
+            return pin
+    return None
+
+
+def _overlaps_coordination(root, coordination):
+    return contains(root, coordination) or contains(coordination, root)
+
+
+def _reject_overlapping_archive(root, group, reservation, operation_id, pin):
+    reason = 'the archive root overlaps the checkout coordination directory'
+    if pin:
+        original_stage = Path(pin['archive_root']) / group / reservation
+        raise compact_reservation_unavailable(original_stage, operation_id, pin.get('allocation'), reason)
+    raise _compact_location_error('archive_root', root, operation_id, reason)
 
 
 @contextmanager
@@ -230,6 +253,18 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
     receipt = local.parent / '.compact-routes' / reservation / 'root.json'
     previous_receipt = local / '.compact-routes' / reservation / 'root.json'
     try:
+        coordination = safe_path(receipt.parent.parent)
+    except OSError as exc:
+        raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
+    if not automatic:
+        try:
+            selected = safe_path(preferred_output_path(output_root))
+        except (OSError, ValueError):
+            selected = None  # Report selection failures with the receipt context below.
+        if selected is not None and _overlaps_coordination(selected, coordination):
+            pin = _compact_route_pin(receipt, previous_receipt, reservation, operation_id)
+            _reject_overlapping_archive(selected, group, reservation, operation_id, pin)
+    try:
         operation_dir = safe_path(receipt.parent)
         checkout = local.parent.parent
         if git(checkout, 'ls-files', '--cached', '--',
@@ -241,14 +276,7 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
         raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
 
     with run_locks([operation_dir]):
-        read_path = receipt
-        try:
-            pin = _read_compact_route(receipt, reservation)
-            if pin is None:
-                read_path = previous_receipt
-                pin = _read_compact_route(previous_receipt, reservation)
-        except OSError as exc:
-            raise _compact_location_error('compact_coordination', read_path, operation_id, exc) from exc
+        pin = _compact_route_pin(receipt, previous_receipt, reservation, operation_id)
         if pin is None:
             root = (_unreserved_compact_root(repo, group, reservation, local) if automatic
                     else _explicit_compact_root(repo, output_root, group, reservation))
@@ -263,6 +291,10 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
                 if root != selected:
                     raise compact_reservation_unavailable(root / group / reservation, operation_id,
                                                           pin.get('allocation'), 'archive root changed')
+        if _overlaps_coordination(root, coordination):
+            _reject_overlapping_archive(root, group, reservation, operation_id, pin)
+        if automatic and root == local:
+            _ignore_local_archive(safe_path(local))
         yield root, receipt, pin
 
 
