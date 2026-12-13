@@ -158,13 +158,18 @@ def compact_reservation_unavailable(stage, operation_id, allocation, error):
     return unavailable
 
 
-def save_compact_route(receipt, operation_id, stage, root, allocation):
+def compact_publication_error(stage, operation_id, allocation, error):
+    return _compact_location_error('compact_publication', stage, operation_id, error, allocation)
+
+
+def save_compact_route(receipt, operation_id, stage, root, allocation, *, existing_allocation):
     if receipt is not None:
         try:
-            atomic_write(receipt, archive_bytes({'schema_version': 2, 'reservation': stage,
+            atomic_write(receipt, archive_bytes({'schema_version': 3, 'reservation': stage,
                                                 'archive_root': str(root), 'allocation': allocation}))
         except OSError as exc:
-            raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
+            raise _compact_location_error('compact_coordination', receipt, operation_id, exc,
+                                          existing_allocation) from exc
 
 
 def _read_compact_route(receipt, reservation):
@@ -175,46 +180,62 @@ def _read_compact_route(receipt, reservation):
         pin = read_json(receipt, max_bytes=64 * 1024)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    fields = {'schema_version', 'reservation', 'archive_root'}
     if (not isinstance(pin, dict) or pin.get('reservation') != reservation
             or not isinstance(pin.get('archive_root'), str)):
         raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
-    if pin.get('schema_version') == 1 and set(pin) == fields:
+    fields = {'schema_version', 'reservation', 'archive_root'}
+    version = pin.get('schema_version')
+    if version == 1 and set(pin) == fields:
         return pin
-    if pin.get('schema_version') == 2 and set(pin) == fields | {'allocation'}:
+    if version in (2, 3) and set(pin) == fields | {'allocation'}:
         allocation = pin['allocation']
-        if (isinstance(allocation, dict)
-                and set(allocation) == {'run_id', 'created_at', 'prepared_sha256', 'published'}
-                and isinstance(allocation['created_at'], str) and type(allocation['published']) is bool
+        identity_fields = {'run_id', 'created_at', 'prepared_sha256'}
+        state_fields = {'published'} if version == 2 else {'phase', 'build'}
+        if (isinstance(allocation, dict) and set(allocation) == identity_fields | state_fields
+                and isinstance(allocation['created_at'], str)
                 and re.fullmatch(r'[0-9a-f]{20}', str(allocation['run_id']))
                 and re.fullmatch(r'[0-9a-f]{64}', str(allocation['prepared_sha256']))):
-            return pin
+            if version == 2 and type(allocation['published']) is bool:
+                # The old pending bit never proved whether rename had started.
+                pin['allocation'] = {key: allocation[key] for key in identity_fields}
+                pin['allocation'].update(
+                    phase='published' if allocation['published'] else 'unknown', build=None)
+                return pin
+            if version == 3 and _valid_compact_phase(allocation):
+                return pin
     raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
+
+
+def _valid_compact_phase(allocation):
+    phase, build = allocation['phase'], allocation['build']
+    if phase == 'publishing':
+        return isinstance(build, str) and bool(re.fullmatch(r'\.compact-build-[0-9a-f]{16}-[0-9a-f]{16}', build))
+    return phase in ('allocated', 'published') and build is None
 
 
 @contextmanager
 def compact_output_route(repo, output_root, group, reservation, operation_id):
-    """Serialize automatic compact allocation in a shared checkout."""
+    """Use the same checkout-local receipt for every selector of a compact operation."""
     if repo is None:
         yield safe_path(output_root), None, None
         return
 
-    local = local_output_root(repo) if uses_default_root(output_root) else None
+    automatic = uses_default_root(output_root)
+    local = local_output_root(repo)
     if local is None:
-        primary = select_output_root(repo, output_root)
-        root = (primary if _has_reservation(primary, group, reservation)
-                else select_writable_root(repo, output_root, group))
-        yield root, None, None
+        yield _explicit_compact_root(repo, output_root, group, reservation), None, None
         return
 
     # The receipt must outlive loss of either archive root, including local reviews/.
     receipt = local.parent / '.compact-routes' / reservation / 'root.json'
     previous_receipt = local / '.compact-routes' / reservation / 'root.json'
     try:
-        local = safe_path(local)
-        _ignore_local_archive(local)
         operation_dir = safe_path(receipt.parent)
-        _ignore_coordination_directory(local.parent.parent, operation_dir)
+        checkout = local.parent.parent
+        if git(checkout, 'ls-files', '--cached', '--',
+               operation_dir.parent.relative_to(checkout).as_posix() + '/'):
+            raise ValueError('compact coordination directory contains tracked files: ' + str(operation_dir.parent))
+        _ignore_coordination_directory(checkout, operation_dir)
         operation_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise _compact_location_error('compact_coordination', receipt, operation_id, exc) from exc
@@ -229,19 +250,26 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
         except OSError as exc:
             raise _compact_location_error('compact_coordination', read_path, operation_id, exc) from exc
         if pin is None:
-            root = _unreserved_compact_root(repo, group, reservation, local)
+            root = (_unreserved_compact_root(repo, group, reservation, local) if automatic
+                    else _explicit_compact_root(repo, output_root, group, reservation))
         else:
             root = Path(pin['archive_root'])
-            if root != local:
+            if not automatic or root != local:
                 try:
-                    primary = select_output_root(repo)
+                    selected = select_output_root(repo, output_root)
                 except (OSError, ValueError) as exc:
                     raise compact_reservation_unavailable(root / group / reservation, operation_id,
                                                           pin.get('allocation'), exc) from exc
-                if root != primary:
+                if root != selected:
                     raise compact_reservation_unavailable(root / group / reservation, operation_id,
                                                           pin.get('allocation'), 'archive root changed')
         yield root, receipt, pin
+
+
+def _explicit_compact_root(repo, output_root, group, reservation):
+    primary = select_output_root(repo, output_root)
+    return (primary if _has_reservation(primary, group, reservation)
+            else select_writable_root(repo, output_root, group))
 
 
 def _unreserved_compact_root(repo, group, reservation, local):

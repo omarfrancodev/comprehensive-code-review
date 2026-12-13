@@ -12,7 +12,10 @@ import sys
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
 from ccr.archive.reader import _repository_group
-from ccr.archive.roots import compact_output_route, compact_reservation_unavailable, save_compact_route
+from ccr.archive.roots import (
+    ArchiveLocationError, compact_output_route, compact_publication_error, compact_reservation_unavailable,
+    save_compact_route,
+)
 from ccr.contracts.scope import require_scope
 from ccr.contracts.assessment import verify_sources as verify_assessment_sources
 from ccr.contracts.references import parse_reference, resolve_reference
@@ -165,49 +168,87 @@ def _reserve_compact(group, stage_name, operation_hash, request, logical, receip
     allocation = pin.get('allocation') if pin else None
     stage = group / stage_name
 
-    def confirm(prepared, *, published):
+    def record(prepared, phase, build=None):
+        nonlocal allocation
+        if receipt is None:
+            return
         identity = {'run_id': prepared['run_id'], 'created_at': prepared['created_at'],
-                    'prepared_sha256': _digest(prepared), 'published': published}
-        if allocation and any(identity[key] != allocation[key] for key in identity if key != 'published'):
+                    'prepared_sha256': _digest(prepared)}
+        if allocation and any(allocation[key] != value for key, value in identity.items()):
             raise ValueError('compact preparation differs from the coordinated reservation identity')
-        if identity != allocation:
-            save_compact_route(receipt, operation_id, stage_name, request['archive_root'], identity)
-        return prepared
+        state = dict(identity, phase=phase, build=build)
+        if state != allocation:
+            # A verified existing stage supplies its own identity on legacy adoption.
+            known = allocation or (identity if phase == 'published' else None)
+            save_compact_route(receipt, operation_id, stage_name, request['archive_root'], state,
+                               existing_allocation=known)
+            allocation = state
+
+    def unavailable(error):
+        return compact_reservation_unavailable(stage, operation_id, allocation, error)
 
     try:
         stage = safe_path(stage)
         stage.lstat()
     except FileNotFoundError as exc:
-        if pin and (allocation is None or allocation['published']):
-            raise compact_reservation_unavailable(stage, operation_id, allocation,
-                                                  'the existing reservation is unavailable') from exc
+        if pin and (allocation is None or allocation['phase'] in ('published', 'unknown')):
+            raise unavailable('the existing reservation is unavailable') from exc
     except OSError as exc:
         if pin:
-            raise compact_reservation_unavailable(stage, operation_id, allocation, exc) from exc
+            raise unavailable(exc) from exc
         raise
     else:
         try:
             existing = _existing_compact_reservation(stage, request)
         except OSError as exc:
             if pin:
-                raise compact_reservation_unavailable(stage, operation_id, allocation, exc) from exc
+                raise unavailable(exc) from exc
             raise
-        return confirm(existing, published=True)
+        record(existing, 'published')
+        return existing
 
-    # Normalize paths after creating the common group. Windows can resolve a
-    # partially created directory differently during concurrent preparations.
-    group.mkdir(parents=True, exist_ok=True)
-    group = safe_path(group)
-    stage = safe_path(group / stage_name)
-    created_at = allocation['created_at'] if allocation else datetime.now(timezone.utc).isoformat()
-    run_id = allocation['run_id'] if allocation else secrets.token_hex(10)
-    run = safe_path(group / layout.run_name(request['scope'], created_at, run_id, request['logical_scope_input']))
-    prepared = {'schema_version': 1, 'request': request, 'logical_scope': logical,
-                'created_at': created_at, 'run_id': run_id, 'review_id': 'CR-' + run_id,
-                'run_dir': str(run), 'staging_dir': str(stage)}
-    confirm(prepared, published=False)
-    published = _publish_preparation(group, operation_hash, stage, prepared)
-    return confirm(published, published=True)
+    resumed_build = None
+    if allocation and allocation['phase'] == 'publishing':
+        name = allocation['build']
+        if not name.startswith('.compact-build-' + operation_hash[:16] + '-'):
+            raise ValueError('compact publication build belongs to a different operation')
+        try:
+            resumed_build = safe_path(group / name)
+            resumed_build.lstat()
+        except OSError as exc:
+            # Atomic rename consumes the build. Without either endpoint, a
+            # possibly published stage can only be recovered at its original path.
+            raise unavailable('the publication stage and its original build are unavailable') from exc
+
+    try:
+        # Normalize paths after creating the common group on Windows.
+        if resumed_build is None:
+            group.mkdir(parents=True, exist_ok=True)
+        group = safe_path(group)
+        stage = safe_path(group / stage_name)
+        created_at = allocation['created_at'] if allocation else datetime.now(timezone.utc).isoformat()
+        run_id = allocation['run_id'] if allocation else secrets.token_hex(10)
+        run = safe_path(group / layout.run_name(request['scope'], created_at, run_id, request['logical_scope_input']))
+        prepared = {'schema_version': 1, 'request': request, 'logical_scope': logical,
+                    'created_at': created_at, 'run_id': run_id, 'review_id': 'CR-' + run_id,
+                    'run_dir': str(run), 'staging_dir': str(stage)}
+        if resumed_build is None:
+            record(prepared, 'allocated')
+            build = _build_preparation(group, operation_hash, prepared)
+            record(prepared, 'publishing', build.name)
+        else:
+            record(prepared, 'publishing', resumed_build.name)
+            _verify_preparation_build(resumed_build, prepared)
+            build = resumed_build
+        published = _publish_preparation(build, stage, prepared)
+    except ArchiveLocationError:
+        raise
+    except OSError as exc:
+        if allocation is not None:
+            raise compact_publication_error(stage, operation_id, allocation, exc) from exc
+        raise
+    record(published, 'published')
+    return published
 
 
 def _existing_compact_reservation(stage, request):
@@ -221,28 +262,39 @@ def _existing_compact_reservation(stage, request):
     return prepared
 
 
-def _publish_preparation(group, operation_hash, stage, prepared):
+def _preparation_marker(prepared_bytes):
+    return archive_bytes({'schema_version': 1, 'prepared_sha256': hashlib.sha256(prepared_bytes).hexdigest()})
+
+
+def _build_preparation(group, operation_hash, prepared):
     temporary = safe_path(group / ('.compact-build-' + operation_hash[:16] + '-' + secrets.token_hex(8)))
     temporary.mkdir()
-    target = safe_path(temporary / 'prepared.json')
     prepared_bytes = archive_bytes(prepared)
-    with target.open('xb') as stream:
+    with safe_path(temporary / 'prepared.json').open('xb') as stream:
         stream.write(prepared_bytes)
         stream.flush()
         os.fsync(stream.fileno())
-    reservation = {'schema_version': 1, 'prepared_sha256': hashlib.sha256(prepared_bytes).hexdigest()}
-    _write_exact(temporary / '.reservation.json', archive_bytes(reservation))
+    _write_exact(temporary / '.reservation.json', _preparation_marker(prepared_bytes))
+    return temporary
+
+
+def _verify_preparation_build(temporary, prepared):
+    _validate_payload_inventory(temporary, {'prepared.json', '.reservation.json'})
+    prepared_bytes = archive_bytes(prepared)
+    if (_read_prepared(temporary) != prepared
+            or read_bounded(temporary / 'prepared.json', METADATA_BYTES_LIMIT) != prepared_bytes
+            or read_bounded(temporary / '.reservation.json', METADATA_BYTES_LIMIT) != _preparation_marker(prepared_bytes)):
+        raise ValueError('compact build changed. Preserve it for inspection')
+
+
+def _publish_preparation(temporary, stage, prepared):
     try:
         _publish_no_replace(temporary, stage)
     except OSError:
         if stage.exists():
             winner = _existing_compact_reservation(stage, prepared['request'])
             if temporary.exists():
-                _validate_payload_inventory(temporary, {'prepared.json', '.reservation.json'})
-                if (_read_prepared(temporary) != prepared
-                        or read_bounded(temporary / 'prepared.json', 1024 * 1024) != prepared_bytes
-                        or read_bounded(temporary / '.reservation.json', 1024 * 1024) != archive_bytes(reservation)):
-                    raise ValueError('losing compact build changed; preserve it for inspection')
+                _verify_preparation_build(temporary, prepared)
                 (temporary / 'prepared.json').unlink()
                 (temporary / '.reservation.json').unlink()
                 temporary.rmdir()
