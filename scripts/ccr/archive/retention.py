@@ -14,13 +14,14 @@ from ccr.contracts.assessment import source_references, verify_sources as verify
 from ccr.contracts.dispatch import is_identity_annotation
 from ccr.archive.evidence import (
     _capture_review_inputs, _check_evidence_target, _evidence_contents, _input_object,
-    selected_source_bytes, select_preflight_sources,
+    discard_retired_model_fields, selected_source_bytes, select_preflight_sources,
 )
 from ccr.archive.integrity import (
     CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT, _retained_name,
     verify_files as _verify_files,
 )
 from ccr.archive.reader import load_run as _load_run
+from ccr.archive.legacy_report import replay_planned_report
 from ccr.archive.transactions import _append_trace_events, _milestone, _recover_trace, save_manifest as _save_manifest
 from ccr.shared.encoding import archive_bytes as _json_bytes
 from ccr.shared.git import git as _git
@@ -31,9 +32,7 @@ from ccr.workflow import profiles as review_profiles
 from ccr.maintenance import metrics as review_metrics
 from ccr.contracts.review import validate as validate_review, validate_reference_semantics
 from ccr.reporting.render import render as render_review, render_handoff
-from ccr.reporting.models import model_usage_context as load_model_usage_context
 from ccr.contracts import preflight as review_preflight
-from ccr.contracts import model_usage as review_model_usage
 from ccr.archive import trace as review_trace
 from ccr.archive import layout as review_layout
 from ccr.reporting import projections as review_publication
@@ -79,7 +78,7 @@ def _temporary_manifests(registered, manifest):
 
 MEASUREMENT_FIELDS = set(review_metrics.COUNTERS) | {
     'usage', 'execution_id', 'run_id', 'input_ids', 'input_id', 'revision', 'snapshot',
-    'phase', 'role', 'model', 'harness', 'started_at', 'finished_at', 'elapsed_seconds',
+    'phase', 'role', 'harness', 'started_at', 'finished_at', 'elapsed_seconds',
     'executor_invocations', 'status', 'usage_status', 'usage_error', 'unavailable_reason',
     'stdout_bytes', 'stderr_bytes', 'exit_code', 'timed_out', 'workspace', 'output_dir'}
 
@@ -136,27 +135,6 @@ def _measurements(inputs, unavailable_reason):
             'disjoint_inputs_asserted': bool(inputs),
             'overlap_detection': 'Duplicate paths and explicit execution IDs only; semantic overlap is not detectable.'}
 
-def _validate_model_usage_context(context, source, manifest):
-    """Validate the optional private sidecar without mixing it into captured inputs."""
-    reference = context.get('model_usage_reference') if isinstance(context, dict) else None
-    if reference is None:
-        return
-    if reference != 'evidence/model-usage.json':
-        raise ValueError('model usage reference must identify evidence/model-usage.json')
-    try:
-        payload = source(reference)
-        if len(payload) > review_model_usage.MAX_LEDGER_BYTES:
-            raise ValueError('model usage sidecar exceeds the 256 KiB bound')
-        ledger = json.loads(payload.decode('utf-8'))
-    except (AttributeError, UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError) as exc:
-        raise ValueError('selected model usage evidence is unreadable: ' + str(exc)) from exc
-    expected_review_id = ('CR-' + manifest['run_id']) if isinstance(manifest.get('run_id'), str) else None
-    issues = review_model_usage.validate_model_usage(
-        ledger, review_id=expected_review_id, harness_id=manifest.get('harness_id'))
-    if issues:
-        raise ValueError('selected model usage evidence is invalid: ' + issues[0]['message'])
-
-
 def rebind_disclosure_for_cleanup(previous, current, context, source):
     """Rebind proof when ordinary closure changes only canonical cleanup facts."""
     reference = context.get('check_disclosure_reference')
@@ -182,17 +160,6 @@ def rebind_disclosure_for_cleanup(previous, current, context, source):
     return {reference: _json_bytes(disclosure)}
 
 
-def retained_model_context(run, manifest, contents=None, record=None):
-    """Read exclusively selected evidence, including when the session is gone."""
-    contents = contents or {}
-    def source(name):
-        return selected_source_bytes(run, manifest, contents, name)
-    if 'evidence/context.json' not in contents and 'evidence/context.json' not in manifest.get('hashes', {}):
-        return None
-    context = json.loads(source('evidence/context.json'))
-    events = [json.loads(line) for line in source(review_trace.NAME).splitlines()]
-    return load_model_usage_context(context, source, manifest, record=record, events=events)
-
 def _present_resources(registered):
     present = []
     for raw in registered:
@@ -217,7 +184,6 @@ def _execution_gate(run, manifest, value, contents, *, retained=False):
     context = json.loads(source('evidence/context.json'))
     if not isinstance(context, dict):
         raise ValueError('execution context must be an object')
-    _validate_model_usage_context(context, source, manifest)
     disclosure_reference = context.get('check_disclosure_reference')
     if disclosure_reference is not None:
         from ccr.contracts.check_disclosure import validate_check_disclosure, input_identity_for
@@ -607,6 +573,8 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
     context = (_input_object(context_input, 'execution context',
                              max_bytes=PENDING_CONTEXT_LIMIT if keeps_context else None)
                if context_input is not None else None)
+    if context is not None and manifest['state'] != 'retaining':
+        discard_retired_model_fields(context)
     context_bytes = _json_bytes(context) if keeps_context and context is not None else None
     if context_bytes is not None and len(context_bytes) > PENDING_CONTEXT_LIMIT:
         raise ValueError('execution context exceeds bounded retained context size')
@@ -648,10 +616,7 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
             contents.update(rebound)
             sources.update(rebound)
         _execution_gate(run, dict(manifest, executors=executors), value, sources)
-        model_context = retained_model_context(run, manifest, sources, value)
-        contents['informe.md'] = render_review(value, model_usage_context=model_context).encode('utf-8')
-    else:
-        contents['informe.md'] = render_review(value).encode('utf-8')
+    contents['informe.md'] = replay_planned_report(run, manifest, render_review(value).encode('utf-8'))
     if handoff_context_input is not None:
         manifest['handoff_context'] = _handoff_context(handoff_context_input, value, contents, manifest)
     if handoff or 'handoff.md' in manifest['hashes'] or 'handoff.md' in manifest.get('planned_hashes', {}):

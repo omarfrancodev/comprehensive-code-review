@@ -10,14 +10,13 @@ import sys
 from ccr.archive.integrity import verify_files
 from ccr.archive.reader import load_run
 from ccr.contracts import references as review_references, reference_index as review_reference_index
-from ccr.contracts.model_usage import MAX_LEDGER_BYTES
 from ccr.execution import workspaces as workspace_ops
 from ccr.execution.candidates import write_new_json
 from ccr.execution.workspace_manifest import owned_session as _owned_session
 from ccr.shared.encoding import compact_bytes as _json_bytes
 from ccr.shared.json_io import decode_json, read_bounded, read_json
 from ccr.workflow.builders import (
-    _issues_message, build_assignment_event, build_context, build_model_usage_update, build_check_disclosure,
+    _issues_message, build_assignment_event, build_context, build_check_disclosure,
     build_profile_selection, build_review_inputs,
 )
 
@@ -25,7 +24,6 @@ REFERENCE_INDEX = 'evidence/reference-index.json'
 MAX_INPUT_BYTES = 131072
 # The request embeds the entire ledger. ASCII-escaped JSON can use up to
 # three times its validated UTF-8 size; retain the ordinary envelope allowance.
-MAX_MODEL_USAGE_INPUT_BYTES = MAX_INPUT_BYTES + 3 * MAX_LEDGER_BYTES
 MAX_SELECTED_SOURCE_COUNT = 64
 MAX_SELECTED_SOURCE_BYTES = 64 * 1024 * 1024
 SHA256 = re.compile(r'[0-9a-f]{64}')
@@ -134,7 +132,6 @@ def _validate_session_reference_index(session_dir, descriptor, captured_inputs, 
 
 def run_command(command, input_path, output_path):
     input_limit = (MAX_SELECTED_SOURCE_BYTES if command in ('materials', 'reuse-context')
-                   else MAX_MODEL_USAGE_INPUT_BYTES if command == 'model-usage'
                    else MAX_INPUT_BYTES)
     payload = _read_input(input_path, max_bytes=input_limit)
     session_dir, session_manifest_path, workspace_manifest = _owned_session(payload['session'])
@@ -197,13 +194,6 @@ def run_command(command, input_path, output_path):
                 raise ValueError('check-disclosure selected source differs from its SHA-256')
             selected[reference] = raw
         result = build_check_disclosure(record, args['input_identity'], args['execution_observations'], selected)
-    elif command == 'model-usage':
-        required = {'context', 'ledger', 'metadata', 'actor', 'phase', 'activity',
-                    'review_id', 'harness_id', 'assignment_id', 'check_id'}
-        if set(args) != required:
-            raise ValueError('model-usage arguments require exactly ' + ', '.join(sorted(required)))
-        context, ledger = build_model_usage_update(**args)
-        result = {'context': context, 'ledger': ledger}
     elif command == 'profile':
         result = build_profile_selection(args)
     elif command == 'event':

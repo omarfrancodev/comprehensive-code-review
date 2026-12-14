@@ -78,7 +78,7 @@ class DisclosureIntegrationTests(unittest.TestCase):
             self.assertEqual(receipt['projection_policy'], 'project-resources-v1')
             import hashlib
             self.assertEqual(receipt['check_disclosure_sha256'], hashlib.sha256((run / 'evidence/check-disclosure.json').read_bytes()).hexdigest())
-            self.assertIsNone(receipt['model_usage_sha256'])
+            self.assertNotIn('model_usage_sha256', receipt)
             text = (target / ('informe.md' if mode == 'full' else 'resumen.md')).read_text(encoding='utf-8')
             self.assertIn('Explicación del check', text)
         self.assertEqual(case.snapshot(run), before)

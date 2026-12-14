@@ -75,6 +75,7 @@ class RunnerCaptureTests(unittest.TestCase):
             self.assertEqual(record['usage']['total_tokens'], 120)
             self.assertEqual(record['usage']['credits'], 0.25)
             self.assertEqual(record['role'], 'verifier')
+            self.assertNotIn('model', record)
             self.assertEqual(record['phase'], 'verification')
             self.assertEqual(record['stdout_bytes'], (root / 'out' / 'stdout.txt').stat().st_size)
             self.assertFalse(record['review_validated'])

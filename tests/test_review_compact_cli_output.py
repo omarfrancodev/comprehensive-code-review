@@ -95,7 +95,8 @@ class CompactOutputTests(unittest.TestCase):
         self.assertEqual(disclosure.read_bytes(), embedded.read_bytes())
         context = json.loads(sources['evidence/context.json'])
         context.update(check_disclosure_reference='evidence/check-disclosure.json',
-                       check_disclosure_input_identity=identity)
+                       check_disclosure_input_identity=identity,
+                       model_usage_reference='evidence/model-usage.json')
         sources['evidence/context.json'] = json.dumps(context).encode()
         sources['evidence/check-disclosure.json'] = disclosure.read_bytes()
 
@@ -104,6 +105,7 @@ class CompactOutputTests(unittest.TestCase):
             path = self.root / Path(name).name
             path.write_bytes(data)
             catalog[name] = str(path)
+        catalog['evidence/model-usage.json'] = str(self.root / 'retired-source-not-present.json')
         catalog_path = self.write_json('catalog.json', catalog)
         retain_args = ('retain-compact', '--prepared-input', args[2], '--input', output,
                        '--current-inputs', self.write_json('current.json', self.inputs),
@@ -135,6 +137,7 @@ class CompactOutputTests(unittest.TestCase):
         self.assertEqual(json.loads(checked.stdout)['state'], 'complete')
         run = Path(receipt['run_dir'])
         self.assertFalse((run / 'evidence/model-usage.json').exists())
+        self.assertNotIn('model_usage_reference', json.loads((run / 'evidence/context.json').read_bytes()))
         self.assertEqual(json.loads((run / 'review.json').read_bytes()), record)
 
     def test_binding_rejects_output_escape_collision_and_identity_conflict(self):

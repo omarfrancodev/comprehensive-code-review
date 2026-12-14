@@ -81,6 +81,21 @@ class HistoryTests(unittest.TestCase):
             review_history.port_review(self.run, Path(self.temp.name) / 'history')
         self.assertFalse((Path(self.temp.name) / 'history').exists())
 
+    def test_show_excludes_the_model_appendix_from_verified_historical_bytes(self):
+        appendix = '\n### Modelos por participante\n\nHarness: legacy\n\n| historical-model |\n'
+        raw = self.report_bytes + appendix.encode('utf-8')
+        self.write('informe.md', raw)
+        self.manifest['hashes']['informe.md'] = hashlib.sha256(raw).hexdigest()
+        self.rewrite_manifest()
+        before = self.snapshot()
+        result = review_history.port_review(self.run, Path(self.temp.name) / 'history')
+
+        shown = review_history.show_history(result['history_dir'])
+        self.assertTrue(shown.endswith(self.report_bytes.decode('utf-8')))
+        self.assertNotIn('historical-model', shown)
+        self.assertEqual((Path(result['history_dir']) / 'informe.md').read_bytes(), raw)
+        self.assertEqual(self.snapshot(), before)
+
     def test_pending_transaction_is_rejected_and_pending_cleanup_is_preserved(self):
         self.manifest['checkpoint_transaction'] = {'status': 'pending'}
         self.rewrite_manifest()

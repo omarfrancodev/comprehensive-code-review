@@ -8,7 +8,10 @@ import stat
 import sys
 from ccr.archive.assessment import BaselineSourceSelectionError, verify_prior_archive
 from ccr.archive.checkpoints import CHECKPOINT_EVIDENCE_LIMIT, checkpoint
-from ccr.archive.evidence import _input_object, selected_source_bytes, select_preflight_sources
+from ccr.archive.evidence import (
+    _input_object, discard_retired_model_fields, is_retired_model_evidence,
+    selected_source_bytes, select_preflight_sources,
+)
 from ccr.archive.inspection import inspect_run
 from ccr.archive.integrity import (CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT,
                                    _evidence_name, verify_files as _verify_files)
@@ -37,9 +40,12 @@ def preflight_run(run_dir, context_input, *, phase, input_file=None, evidence_in
         run, manifest, _ = _load_run(run_dir)
         _verify_files(run, manifest)
         context = _input_object(context_input, 'execution context', max_bytes=PENDING_CONTEXT_LIMIT)
+        discard_retired_model_fields(context)
         sources = {'evidence/context.json': _json_bytes(context)}
         for raw in evidence_inputs or []:
             path = safe_path(raw)
+            if is_retired_model_evidence(path.name):
+                continue
             if not stat.S_ISREG(path.stat().st_mode):
                 raise ValueError('selected preflight evidence must be a regular file')
             name = 'evidence/' + _evidence_name(path.name)
@@ -436,6 +442,8 @@ def main(argv=None, *, prog=None):
             selected = {}
             total = 0
             for reference, source in catalog.items():
+                if is_retired_model_evidence(reference):
+                    continue
                 path = safe_path(source)
                 info = path.stat()
                 total += info.st_size

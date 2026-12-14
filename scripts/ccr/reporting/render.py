@@ -13,7 +13,6 @@ from ccr.contracts.validation import (
     REREVIEW_STATUS, REVIEW_KINDS, VERDICTS, VERIFICATION,
 )
 from ccr.reporting.markdown import markdown_text, one_line, reference_text, table_cell
-from ccr.reporting.models import model_summary, model_lines
 from ccr.reporting.projections import (
     assessment_lines, resolution_by_id,
     public_checks, public_coverage, public_limitations, public_projection, public_reservations, public_url,
@@ -52,23 +51,23 @@ def _validate_final_record(record):
 
 def render(record, audience='user', publication_context=None, *, check_publication_context=None,
            coverage_publication_context=None, check_disclosure_context=None, check_disclosure_sources=None,
-           model_usage_context=None, finding_publication_context=None):
+           finding_publication_context=None):
     return _render(record, audience, publication_context,
                    check_publication_context=check_publication_context,
                    coverage_publication_context=coverage_publication_context,
                    check_disclosure_context=check_disclosure_context, check_disclosure_sources=check_disclosure_sources,
-                   model_usage_context=model_usage_context, finding_publication_context=finding_publication_context)
+                   finding_publication_context=finding_publication_context)
 
 
 def render_portable(record, evidence_by_finding):
     """Render a typed portable record with groups formed before prose projection."""
-    return _render(record, evidence_by_finding=evidence_by_finding, include_models=False)
+    return _render(record, evidence_by_finding=evidence_by_finding)
 
 
 def _render(record, audience='user', publication_context=None, *, check_publication_context=None,
             coverage_publication_context=None, evidence_by_finding=None,
-            check_disclosure_context=None, check_disclosure_sources=None, model_usage_context=None,
-            include_models=True, finding_publication_context=None, _legacy=False):
+            check_disclosure_context=None, check_disclosure_sources=None,
+            finding_publication_context=None, _legacy=False):
     _validate_final_record(record)
     if audience not in {'user', 'comment'}:
         raise ValueError('audience must be user or comment')
@@ -272,11 +271,6 @@ def _render(record, audience='user', publication_context=None, *, check_publicat
         lines.extend('- Recurso pendiente: ' + one_line(p) for p in record['resources']['residuals'])
         if record['resources']['publication'] in {'published', 'failed'}:
             lines.append('- Publicación: ' + record['resources']['publication'])
-    if audience == 'user' and include_models:
-        if model_usage_context is not None and model_usage_context.get('ledger') is not None:
-            if model_usage_context['ledger'].get('review_id') != record.get('review_id'):
-                raise ValueError('model usage evidence belongs to another review')
-        lines.extend(model_lines(model_usage_context))
     output = '\n'.join(lines) + '\n'
     if formatter:
         return formatter.final(output)

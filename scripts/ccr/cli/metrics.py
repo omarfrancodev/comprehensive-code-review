@@ -14,7 +14,7 @@ def main(argv=None, *, prog=None):
     parser.add_argument('command', choices=('record', 'summarize'))
     parser.add_argument('--input', nargs='+', help='Disjoint run.json files for summarize')
     parser.add_argument('--usage-file', help='Adapter-normalized actual usage JSON; omitted means unknown')
-    for name in ('phase', 'role', 'model', 'harness'):
+    for name in ('phase', 'role', 'harness'):
         parser.add_argument('--' + name)
     for name in COUNTERS:
         parser.add_argument('--' + name.replace('_', '-'), type=int)
@@ -28,7 +28,7 @@ def main(argv=None, *, prog=None):
             if not args.phase or not args.role:
                 raise ValueError('record requires --phase and --role')
             usage = json.loads(Path(args.usage_file).read_text(encoding='utf-8')) if args.usage_file else None
-            result = {name: getattr(args, name) for name in ('phase', 'role', 'model', 'harness') + COUNTERS}
+            result = {name: getattr(args, name) for name in ('phase', 'role', 'harness') + COUNTERS}
             result['usage'] = normalize_usage(usage)
             summarize([result])  # validate counters before emitting anything
         print(json.dumps(result, ensure_ascii=False))

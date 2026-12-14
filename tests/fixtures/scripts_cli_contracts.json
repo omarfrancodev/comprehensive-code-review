@@ -4451,22 +4451,6 @@
         "choices": null,
         "const": null,
         "default": null,
-        "dest": "model",
-        "help": null,
-        "kind": "_StoreAction",
-        "metavar": null,
-        "mutex_groups": [],
-        "nargs": null,
-        "options": [
-          "--model"
-        ],
-        "required": false,
-        "type": null
-      },
-      {
-        "choices": null,
-        "const": null,
-        "default": null,
         "dest": "harness",
         "help": null,
         "kind": "_StoreAction",
@@ -4844,22 +4828,6 @@
         "choices": null,
         "const": null,
         "default": null,
-        "dest": "model",
-        "help": "Actual model identifier, if known; does not select it",
-        "kind": "_StoreAction",
-        "metavar": null,
-        "mutex_groups": [],
-        "nargs": null,
-        "options": [
-          "--model"
-        ],
-        "required": false,
-        "type": null
-      },
-      {
-        "choices": null,
-        "const": null,
-        "default": null,
         "dest": "harness",
         "help": "Actual execution environment, if known",
         "kind": "_StoreAction",
@@ -4905,7 +4873,6 @@
           "changes",
           "materials",
           "reuse-context",
-          "model-usage",
           "check-disclosure"
         ],
         "const": null,
@@ -5200,62 +5167,6 @@
             "mutually_exclusive_groups": []
           },
           "materials": {
-            "actions": [
-              {
-                "choices": null,
-                "const": null,
-                "default": "<argparse.SUPPRESS>",
-                "dest": "help",
-                "help": "show this help message and exit",
-                "kind": "_HelpAction",
-                "metavar": null,
-                "mutex_groups": [],
-                "nargs": 0,
-                "options": [
-                  "-h",
-                  "--help"
-                ],
-                "required": false,
-                "type": null
-              },
-              {
-                "choices": null,
-                "const": null,
-                "default": null,
-                "dest": "input",
-                "help": null,
-                "kind": "_StoreAction",
-                "metavar": null,
-                "mutex_groups": [],
-                "nargs": null,
-                "options": [
-                  "--input"
-                ],
-                "required": true,
-                "type": null
-              },
-              {
-                "choices": null,
-                "const": null,
-                "default": null,
-                "dest": "output",
-                "help": null,
-                "kind": "_StoreAction",
-                "metavar": null,
-                "mutex_groups": [],
-                "nargs": null,
-                "options": [
-                  "--output"
-                ],
-                "required": true,
-                "type": null
-              }
-            ],
-            "defaults": {},
-            "description": null,
-            "mutually_exclusive_groups": []
-          },
-          "model-usage": {
             "actions": [
               {
                 "choices": null,

@@ -11,6 +11,8 @@ import sys
 
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
+from ccr.archive.evidence import discard_retired_model_fields, is_retired_model_evidence
+from ccr.archive.legacy_report import without_retired_model_summary
 from ccr.archive.reader import _repository_group
 from ccr.archive.roots import (
     ArchiveLocationError, compact_output_route, compact_publication_error, compact_reservation_unavailable,
@@ -373,7 +375,7 @@ def bind_compact_record(prepared, record):
     return record
 
 
-def _validate_compact_sources(record, request, selected):
+def _validate_compact_sources(record, request, selected, *, retaining=False):
     """Verify selected observed milestones; never synthesize execution history."""
     try:
         context = _decode_json(selected['evidence/context.json'])
@@ -382,6 +384,8 @@ def _validate_compact_sources(record, request, selected):
         raise ValueError('compact review requires selected observed execution sources') from exc
     if not isinstance(context, dict) or normalize_inputs(context.get('review_inputs')) != request['review_inputs']:
         raise ValueError('compact context differs from initially pinned inputs')
+    if retaining and discard_retired_model_fields(context):
+        selected['evidence/context.json'] = archive_bytes(context)
     inputs = request['review_inputs']
     if ('description_identity' in inputs
             and record['description'].get('identity') != inputs['description_identity']):
@@ -408,16 +412,6 @@ def _validate_compact_sources(record, request, selected):
     if context.get('executors') != [] or any(
             row.get('execution', {}).get('kind') == 'local' for row in record.get('checks', [])):
         raise ValueError('writing or local executors require a full owned-resource archive')
-    model_ref = context.get('model_usage_reference')
-    if model_ref is not None:
-        from ccr.contracts.model_usage import validate_model_usage, MAX_LEDGER_BYTES
-        if model_ref != 'evidence/model-usage.json' or model_ref not in selected:
-            raise ValueError('compact model observations require their selected ledger')
-        if len(selected[model_ref]) > MAX_LEDGER_BYTES:
-            raise ValueError('compact model usage exceeds 256 KiB')
-        ledger = _decode_json(selected[model_ref])
-        if validate_model_usage(ledger, review_id=record['review_id'], harness_id=producer['harness_id']):
-            raise ValueError('compact model observations differ from review or harness identity')
     execution = record['coverage']['execution']
     if not execution['profile_history'] or execution['profile_history'][0] != request['profile_selection']:
         raise ValueError('compact initial profile differs from its pre-discovery selection')
@@ -552,8 +546,9 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources):
     if current != request['review_inputs']:
         raise ValueError('compact current inputs differ from the pinned inputs')
     selected = _source_bytes(sources)
+    selected = {name: raw for name, raw in selected.items() if not is_retired_model_evidence(name)}
     verify_assessment_sources(record, selected.__getitem__, captured_inputs=request['review_inputs'])
-    index = _validate_compact_sources(record, request, selected)
+    index = _validate_compact_sources(record, request, selected, retaining=True)
     for reference, expected in request['review_inputs']['sources'].items():
         path, _ = parse_reference(canonical_reference(reference, index.get('aliases', {}) if index else {}), field='pinned source')
         if path not in selected or hashlib.sha256(selected[path]).hexdigest() != expected:
@@ -561,14 +556,10 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources):
     issues = validate_semantic_references(record, [], index, selected)
     if issues:
         raise ValueError('compact selected evidence is incomplete: ' + str(issues[0]))
-    canonical_report = _render_compact(record, request, selected)
-    if report is not _RENDER_REPORT:
-        if not isinstance(report, str):
-            raise ValueError('compact report does not match the canonical result')
-        if report != canonical_report:
-            from ccr.reporting.render import render
-            if report != render(record):
-                raise ValueError('compact report does not match the canonical result')
+    from ccr.reporting.render import render
+    canonical_report = render(record)
+    if report is not _RENDER_REPORT and report != canonical_report:
+        raise ValueError('compact report does not match the canonical result')
     files = {'review.json': archive_bytes(record), 'informe.md': canonical_report.encode('utf-8'), **selected}
     _validate_content_sizes({name: len(data) for name, data in files.items()})
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
@@ -680,7 +671,10 @@ def read_compact(run_dir):
     selected = {name: data for name, data in content.items() if name.startswith('evidence/')}
     verify_assessment_sources(record, selected.__getitem__, captured_inputs=request['review_inputs'], retained=True)
     index = _validate_compact_sources(record, request, selected)
-    if content['informe.md'] != _render_compact(record, request, selected).encode('utf-8'):
+    from ccr.reporting.render import render
+    report = content['informe.md']
+    canonical = render(record).encode('utf-8')
+    if report != canonical and without_retired_model_summary(report) != canonical:
         raise ValueError('compact report does not match the canonical record')
     for reference, digest in request['review_inputs']['sources'].items():
         path, _ = parse_reference(canonical_reference(reference, index.get('aliases', {}) if index else {}), field='pinned source')
@@ -689,14 +683,3 @@ def read_compact(run_dir):
     if validate_semantic_references(record, [], index, selected):
         raise ValueError('compact references do not resolve to retained evidence')
     return {'manifest': manifest, 'record': record, 'sources': selected}
-
-
-def _render_compact(record, request, selected):
-    """Render the private report from verified retained observations."""
-    from ccr.reporting.models import model_usage_context
-    from ccr.reporting.render import render
-    context = _decode_json(selected['evidence/context.json'])
-    events = _decode_json(selected['evidence/compact-execution.json'])
-    manifest = {'run_id': record['review_id'][3:], 'harness_id': request['producer']['harness_id']}
-    models = model_usage_context(context, lambda name: selected[name], manifest, record=record, events=events)
-    return render(record, model_usage_context=models)

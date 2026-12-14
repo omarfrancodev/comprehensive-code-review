@@ -14,6 +14,17 @@ from ccr.shared.paths import safe_path
 from ccr.workflow import inputs as review_inputs
 
 
+def is_retired_model_evidence(name):
+    return name.casefold() in {'model-usage.json', 'evidence/model-usage.json'}
+
+
+def discard_retired_model_fields(context):
+    initial_size = len(context)
+    context.pop('model_usage_reference', None)
+    context.pop('model_usage_diagnostics', None)
+    return len(context) != initial_size
+
+
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -118,9 +129,12 @@ def _evidence_contents(run, manifest, inputs, *, reserve_context=False, context_
 
     for raw in inputs or []:
         source = safe_path(raw)
+        name = 'evidence/' + _evidence_name(source.name)
+        if (is_retired_model_evidence(name)
+                and name not in manifest.get('planned_hashes', {})):
+            continue
         if not stat.S_ISREG(source.stat().st_mode):
             raise ValueError('selected evidence must be a regular file')
-        name = 'evidence/' + _evidence_name(source.name)
         if name.casefold() in seen:
             raise ValueError('duplicate selected evidence name: ' + name)
         seen.add(name.casefold())

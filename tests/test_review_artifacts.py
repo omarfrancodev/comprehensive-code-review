@@ -584,17 +584,19 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 artifacts.select_output_root(workspace)
 
-    def test_measurement_projection_excludes_context_argv_and_credentials(self):
+    def test_measurement_projection_excludes_context_argv_credentials_and_model(self):
         raw = {'execution_id': 'one', 'phase': 'verification', 'role': 'worker', 'usage': None,
                'workspace': str(self.repo), 'elapsed_seconds': 1.5, 'stdout_bytes': 42,
                'usage_status': 'unavailable', 'unavailable_reason': 'Native counters unavailable',
-               'argv': ['tool', 'secret'], 'context': 'private history', 'credentials': 'secret'}
+               'argv': ['tool', 'secret'], 'context': 'private history', 'credentials': 'secret',
+               'model': 'legacy-model', 'harness': 'codex'}
         run = self.prepare()
         self.retain(run, measurement_inputs=[self.write('measurement.json', raw)])
         saved = self.read(run / 'measurements.json')['runs'][0]
         self.assertEqual(saved['elapsed_seconds'], 1.5)
         self.assertEqual(saved['stdout_bytes'], 42)
-        self.assertFalse(set(saved) & {'argv', 'context', 'credentials'})
+        self.assertEqual(saved['harness'], 'codex')
+        self.assertFalse(set(saved) & {'argv', 'context', 'credentials', 'model'})
 
     def test_unexpected_usage_fields_are_rejected(self):
         path = self.write('measurement.json', {'usage': {'private_tokens': 3}})
