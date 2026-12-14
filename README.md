@@ -101,6 +101,7 @@ Las referencias operativas se agrupan por flujo, ejecución, contratos, archivo,
 - [Release 3.11.0](https://github.com/omarfrancodev/comprehensive-code-review/releases/tag/v3.11.0), o [todas las releases](https://github.com/omarfrancodev/comprehensive-code-review/releases).
 - [Notas de 3.11.0](docs/releases/3.11.0.md).
 - [Notas de la candidata 3.12.0](docs/releases/3.12.0.md).
+- [Notas de la candidata 3.13.0](docs/releases/3.13.0.md).
 
 ## Contribuciones
 

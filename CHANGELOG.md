@@ -4,7 +4,15 @@ Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Si
 
 ## unreleased
 
-Cambios preparados para CCR 3.12.0.
+Cambios preparados para CCR 3.13.0.
+
+### Added
+
+#### Artefactos y contratos
+
+- Clasificar los hallazgos de código confirmados por tipo de escenario y probabilidad cualitativa de que se dé el disparador. Mostrar la clasificación en los informes, comentarios y entregas, y verificar los resultados retenidos con su contrato histórico. [Notas de CCR 3.13.0](docs/releases/3.13.0.md)
+
+## 3.12.0 — Pendiente de publicación
 
 ### Changed
 

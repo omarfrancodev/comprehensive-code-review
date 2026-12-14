@@ -31,7 +31,7 @@ Los argumentos de estos comandos pertenecen al instalador. Las convenciones `--p
 
 Descarga `comprehensive-code-review-v3.11.0.zip` desde [la release 3.11.0](https://github.com/omarfrancodev/comprehensive-code-review/releases/tag/v3.11.0), o consulta [todas las releases](https://github.com/omarfrancodev/comprehensive-code-review/releases). El [CHANGELOG](../CHANGELOG.md) puede describir trabajo pendiente de publicación; comprueba la release antes de elegir un ZIP.
 
-Los cambios pendientes se describen en las [notas de la candidata 3.12.0](releases/3.12.0.md).
+Los cambios pendientes se describen en las notas de las candidatas [3.12.0](releases/3.12.0.md) y [3.13.0](releases/3.13.0.md).
 
 El ZIP contiene la carpeta `comprehensive-code-review/`, con `SKILL.md`, referencias, scripts, documentación y pruebas. Puedes extraerla en el directorio de skills del agente sin usar Git ni Node.js. Para Codex, una ubicación a nivel de usuario es `~/.codex/skills/comprehensive-code-review/`; para Claude Code, `~/.claude/skills/comprehensive-code-review/`. Sigue las reglas de carga de tu agente y comprueba que la carpeta final contiene directamente `SKILL.md`.
 
