@@ -22,6 +22,25 @@ def resolution_by_id(record):
             if row['resolution'] is not None}
 
 
+def activation_by_id(record):
+    """Read classification from the current verified finding decisions."""
+    result = {}
+    for row in (record.get('assessment') or {}).get('findings', []):
+        verification = row['verification']
+        if verification is not None and 'activation' in verification:
+            result[row['id']] = verification['activation']
+    return result
+
+
+def activation_line(activation, *, include_rationale=False):
+    kinds = {'ordinary': 'Flujo ordinario', 'edge': 'Caso borde', 'unknown': 'Escenario indeterminado'}
+    likelihoods = {'high': 'alta', 'medium': 'media', 'low': 'baja', 'unknown': 'no estimable'}
+    line = '- **Activación** · ' + kinds[activation['kind']] + ' · Probabilidad ' + likelihoods[activation['likelihood']]
+    if include_rationale:
+        line += ' · ' + one_line(activation['rationale'])
+    return line
+
+
 def assessment_lines(record, *, format_text=markdown_text, format_id=markdown_text):
     assessment = record.get('assessment')
     if assessment is None:

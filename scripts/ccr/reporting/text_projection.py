@@ -94,6 +94,7 @@ class _Projection:
         assessment.previous.review_id assessment.previous.source.sha256 assessment.previous.legacy_source.sha256
         assessment.findings[].id assessment.findings[].cause assessment.findings[].relation
         assessment.findings[].verification.evidence_ids[] assessment.findings[].resolution.status
+        assessment.findings[].verification.activation.kind assessment.findings[].verification.activation.likelihood
         assessment.findings[].resolution.scope assessment.findings[].resolution.authority
         assessment.findings[].resolution.channel assessment.findings[].resolution.source.sha256
         assessment.findings[].reopening.reason assessment.findings[].reopening.evidence_id
@@ -114,6 +115,7 @@ class _Projection:
         assessment.scope.delta[].detail assessment.findings[].verification.obligation
         assessment.findings[].verification.trigger assessment.findings[].verification.consequence
         assessment.findings[].verification.consumer assessment.findings[].verification.question
+        assessment.findings[].verification.activation.rationale
         assessment.findings[].resolution.conditions[] assessment.findings[].reopening.detail
         assessment.findings[].reopening.condition'''.split())
 

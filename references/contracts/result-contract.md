@@ -4,7 +4,7 @@ The coordinator completes and validates one final record. Worker [packet version
 
 ## Canonical envelope
 
-- `schema_version: 13` and `stage: final`. Include [assessment version 3](assessment.md) for new guided finals.
+- `schema_version: 13` and `stage: final`. Include [assessment version 4](assessment.md) for new guided finals.
 - `review_id` is `CR-` followed by the actual 20 lowercase hex run ID. Native retention binds it to its reservation.
 - `previous_reviews` contains verified {review_id, reference, verified: true} with an actual durable archive reference or verified URL. Use null ID only for verified legacy unknown. New unlinked reviews use an empty array. `grandfathered_ids: {findings, checks}` declares only genuine IDs evidenced in linked sources. New IDs follow [identifiers](identifiers.md).
 - `presentation: {kind, subject}` uses review/rereview/complement and a nonempty single-line functional title selected from scope. Preserve the label and subject across views and closure.
@@ -76,7 +76,7 @@ Three guarantees remain separate: archive integrity confirms retained files matc
 
 ## Schema 13: shared evidence and grouped coverage
 
-New guided writes use [assessment version 3](assessment.md), including cumulative member identities, last material outcomes, observed hashes and immutable authorization history. Its current dispositions preserve independent decisions and their original validity; historical versions 1 and 2 remain readable without rewriting their bytes. A tracking result cannot remove a still-valid confirmed finding from the verdict or close it using only inconclusive evidence.
+New guided writes use [assessment version 4](assessment.md), including cumulative member identities, last material outcomes, observed hashes and immutable authorization history. Its current dispositions preserve independent decisions and their original validity; historical versions 1–3 remain readable without rewriting their bytes. A tracking result cannot remove a still-valid confirmed finding from the verdict or close it using only inconclusive evidence.
 
 Each of A–E appears once in `coverage.areas` as `{area, applicability, applicability_reason, groups}`. Applicability is `applicable`, `not_applicable` or `undetermined`; the latter two require a reason. Each group is `{ids, status, reason, evidence_ids, finding_ids, material}`. Its `ids` contains one or more dimensions of that area; every one of the 27 IDs must appear exactly once. Status is `covered`, `partial`, `not_evaluated` or `not_applicable`. Covered requires evidence and a null reason; other states require a reason. A material gap is permitted only for partial/not-evaluated coverage. Do not group dimensions whose real status or materiality differs.
 

@@ -4,7 +4,7 @@ import json
 from ccr.archive.layout import ARCHIVE_SCHEMA_VERSION, LAYOUT_VERSION
 from ccr.contracts.reference_types import ReferenceIssue, _issue
 from ccr.contracts import dispatch
-from ccr.contracts.guided_writes import require_followup_assessment
+from ccr.contracts.guided_writes import require_finding_activation, require_followup_assessment
 from ccr.contracts.reference_index import validate_reference_selection, validate_selection_reference
 from ccr.contracts.receipts import validate_record_receipts
 from ccr.contracts.material_inputs import validate_captured_material_sources
@@ -232,10 +232,11 @@ def validate_preflight(*, phase: str, manifest: dict | None,
     elif phase == 'retain' and record.get('schema_version') in (9, 10, 11, 12, 13):
         if guided_write:
             try:
+                require_finding_activation(record, manifest.get('skill_version'))
                 require_followup_assessment(record)
             except ValueError as exc:
                 issues.append(_issue('invalid_record', 'candidate.assessment', None, str(exc),
-                                     'a source-bound assessment version 3 for new guided writes'))
+                                     'a source-bound assessment for the recorded skill version'))
         if record.get('schema_version') in (11, 12, 13):
             from ccr.contracts.review import validate as validate_review
             for error in validate_review(record):

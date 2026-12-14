@@ -14,7 +14,7 @@ from ccr.contracts.validation import (
 )
 from ccr.reporting.markdown import markdown_text, one_line, reference_text, table_cell
 from ccr.reporting.projections import (
-    assessment_lines, resolution_by_id,
+    activation_by_id, activation_line, assessment_lines, resolution_by_id,
     public_checks, public_coverage, public_limitations, public_projection, public_reservations, public_url,
 )
 
@@ -158,6 +158,7 @@ def _render(record, audience='user', publication_context=None, *, check_publicat
     lines.extend(['', '### Hallazgos', '', '**Confirmados:** ' + counts])
     if confirmed:
         resolutions = resolution_by_id(record)
+        activations = activation_by_id(record)
         for ordinal, item in enumerate(confirmed, 1):
             location = item['location']
             label = f"{location['path']}:{location['line']}" if item['type'] == 'code' else location['section']
@@ -174,9 +175,11 @@ def _render(record, audience='user', publication_context=None, *, check_publicat
                           f"### {PRIORITIES[item['priority']]} — {identity_line(item['id'])}", '',
                           f"#### {ordinal}. {one_line(item['title'])}", '',
                           f"- **Ubicación:** {label} · **Origen:** {ORIGINS[item['origin']]}",
-                          f"- **Escenario:** {one_line(item['scenario'])}",
-                          f"- **Impacto:** {one_line(item['impact'])}",
-                          '- **Evidencia:**', *evidence])
+                          f"- **Escenario:** {one_line(item['scenario'])}"])
+            if item['id'] in activations:
+                lines.append(activation_line(activations[item['id']],
+                    include_rationale=audience == 'user' and evidence_by_finding is None))
+            lines.extend([f"- **Impacto:** {one_line(item['impact'])}", '- **Evidencia:**', *evidence])
             if item['id'] not in resolutions:
                 lines.append(f"- **Corrección requerida:** {one_line(item['correction'])}")
             lines.append('- **Bloqueante:** ' + ('sí — ' + one_line(item['blocking_reason']) if item['blocking'] else 'no'))

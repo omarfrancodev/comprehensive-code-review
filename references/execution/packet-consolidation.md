@@ -11,7 +11,7 @@ python /absolute/skill/scripts packets validate --input /absolute/discovery.json
 python /absolute/skill/scripts packets merge --context /absolute/context.json --discovery /absolute/discovery.json --verification /absolute/verification.json
 ```
 
-Merge emits a consolidation bundle, not a canonical/final record. Evidence/check revisions remain; amendments retain superseded claim fields and missing judgments stay absent. Complete final fields through actual assessment, then validate under result-contract.md; amendments stay internal. Keep raw packets. For clean scopes eligible to skip verification, omit --verification; candidates/material questions require an explicit packet. Without helpers use the same contracts in supported structured tools/chat.
+Merge emits a consolidation bundle, not a canonical/final record. Evidence/check revisions remain; amendments retain superseded claim fields and missing judgments stay absent. Map verification activation to its final finding ID and complete missing classifications for confirmed code findings. Complete final fields through actual assessment, then validate under result-contract.md; amendments stay internal. Keep raw packets. For clean scopes eligible to skip verification, omit --verification; candidates/material questions require an explicit packet. Without helpers use the same contracts in supported structured tools/chat.
 
 ## Coordinator fulfillment record
 
