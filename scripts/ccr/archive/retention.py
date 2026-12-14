@@ -14,7 +14,7 @@ from ccr.contracts.assessment import source_references, verify_sources as verify
 from ccr.contracts.dispatch import is_identity_annotation
 from ccr.archive.evidence import (
     _capture_review_inputs, _check_evidence_target, _evidence_contents, _input_object,
-    discard_retired_model_fields, selected_source_bytes, select_preflight_sources,
+    discard_retired_model_fields, retired_model_reference, selected_source_bytes, select_preflight_sources,
 )
 from ccr.archive.integrity import (
     CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT, _retained_name,
@@ -86,10 +86,11 @@ MEASUREMENT_FIELDS = set(review_metrics.COUNTERS) | {
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
-def _measurements(inputs, unavailable_reason):
+def _measurements(inputs, unavailable_reason, *, reserved_sha256=None):
     if unavailable_reason is not None and (not isinstance(unavailable_reason, str) or not unavailable_reason.strip()):
         raise ValueError('unavailable reason must be nonempty text')
     runs, sources, seen_ids = [], [], set()
+    legacy_models = {}
     for raw in inputs or []:
         path = safe_path(raw)
         if str(path) in sources:
@@ -114,6 +115,8 @@ def _measurements(inputs, unavailable_reason):
                    or any(value.get(field) is None for field in review_metrics.COUNTERS))
         if missing and (not isinstance(reason, str) or not reason.strip()):
             raise ValueError('unknown usage/counters require an unavailable reason')
+        if reserved_sha256 is not None and 'model' in value:
+            legacy_models[len(runs)] = value['model']
         runs.append({key: item for key, item in value.items() if key in MEASUREMENT_FIELDS})
         sources.append(str(path))
     if not runs:
@@ -129,11 +132,17 @@ def _measurements(inputs, unavailable_reason):
         for item in [normalized[field] for field in quantitative] + [value.get(field) for field in review_metrics.COUNTERS]:
             known += item is not None
             missing += item is None
-    return {'schema_version': 1, 'status': 'partial' if known and missing else 'reported' if known else 'unavailable',
+    result = {'schema_version': 1, 'status': 'partial' if known and missing else 'reported' if known else 'unavailable',
             'runs': runs, 'sources': sources, 'summary': summary,
             'unavailable_reason': unavailable_reason,
             'disjoint_inputs_asserted': bool(inputs),
             'overlap_detection': 'Duplicate paths and explicit execution IDs only; semantic overlap is not detectable.'}
+    if legacy_models and _digest(_json_bytes(result)) != reserved_sha256:
+        legacy = dict(result, runs=[dict(row, model=legacy_models[index]) if index in legacy_models else row
+                                    for index, row in enumerate(runs)])
+        if _digest(_json_bytes(legacy)) == reserved_sha256:
+            return legacy
+    return result
 
 def rebind_disclosure_for_cleanup(previous, current, context, source):
     """Rebind proof when ordinary closure changes only canonical cleanup facts."""
@@ -573,13 +582,16 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
     context = (_input_object(context_input, 'execution context',
                              max_bytes=PENDING_CONTEXT_LIMIT if keeps_context else None)
                if context_input is not None else None)
-    if context is not None and manifest['state'] != 'retaining':
+    planned_hashes = manifest.get('planned_hashes', {})
+    retired_reference = retired_model_reference(context or {}, manifest.get('review_inputs'))
+    if context is not None and (not planned_hashes
+            or planned_hashes.get('evidence/context.json') != _digest(_json_bytes(context))):
         discard_retired_model_fields(context)
     context_bytes = _json_bytes(context) if keeps_context and context is not None else None
     if context_bytes is not None and len(context_bytes) > PENDING_CONTEXT_LIMIT:
         raise ValueError('execution context exceeds bounded retained context size')
     evidence = _evidence_contents(run, manifest, evidence_inputs,
-        reserve_context=context is not None, context_bytes=context_bytes)
+        reserve_context=context is not None, context_bytes=context_bytes, retired_reference=retired_reference)
     if context_bytes is not None:
         _check_evidence_target(run, manifest, 'evidence/context.json')
         evidence['evidence/context.json'] = context_bytes
@@ -601,8 +613,9 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
         value['resources'].update(cleanup='pending', residuals=present)
     executors = _executors(context, manifest, temporary)
     contents = {'review.json': _json_bytes(value)}
+    reserved_measurements = planned_hashes.get('measurements.json')
     if measurement_inputs or unavailable_reason is not None:
-        measurements = _measurements(measurement_inputs, unavailable_reason)
+        measurements = _measurements(measurement_inputs, unavailable_reason, reserved_sha256=reserved_measurements)
         contents['measurements.json'] = _json_bytes(measurements)
     elif manifest['schema_version'] == 1:
         contents['measurements.json'] = safe_path(run / 'measurements.json').read_bytes()
@@ -616,7 +629,20 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
             contents.update(rebound)
             sources.update(rebound)
         _execution_gate(run, dict(manifest, executors=executors), value, sources)
-    contents['informe.md'] = replay_planned_report(run, manifest, render_review(value).encode('utf-8'))
+    canonical_report = render_review(value).encode('utf-8')
+
+    def legacy_report():
+        from ccr.archive.legacy_model_appendix import append_v311_report
+
+        def source(name):
+            return selected_source_bytes(run, manifest, contents, name)
+
+        context = json.loads(source('evidence/context.json'))
+        events = [json.loads(line) for line in source(review_trace.NAME).splitlines()]
+        return append_v311_report(canonical_report, context, source, value, manifest.get('harness_id'), events)
+
+    contents['informe.md'] = replay_planned_report(
+        run, manifest, canonical_report, legacy=legacy_report if keeps_context else None)
     if handoff_context_input is not None:
         manifest['handoff_context'] = _handoff_context(handoff_context_input, value, contents, manifest)
     if handoff or 'handoff.md' in manifest['hashes'] or 'handoff.md' in manifest.get('planned_hashes', {}):

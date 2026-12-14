@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
-from ccr.archive.evidence import discard_retired_model_fields, is_retired_model_evidence
-from ccr.archive.legacy_report import without_retired_model_summary
+from ccr.archive.evidence import discard_retired_model_fields, retired_model_reference
+from ccr.archive.legacy_report import empty_legacy_report, replay_planned_report, without_retired_model_summary
 from ccr.archive.reader import _repository_group
 from ccr.archive.roots import (
     ArchiveLocationError, compact_output_route, compact_publication_error, compact_reservation_unavailable,
@@ -517,7 +518,35 @@ def _validate_payload_inventory(payload, names):
 _RENDER_REPORT = object()
 
 
-def create_compact(prepared, record, report=_RENDER_REPORT, current_inputs=None, sources=None):
+def _read_source_catalog(catalog, pinned, reserved):
+    if not isinstance(catalog, dict) or len(catalog) > 64:
+        raise ValueError('compact sources catalog must be a bounded path map')
+    selected = {}
+    remaining = EVIDENCE_BYTES_LIMIT
+    retired_reference = None
+    context_reference = 'evidence/context.json'
+    for reference in sorted(catalog, key=lambda name: name != context_reference):
+        if reference == retired_reference and reference not in reserved:
+            continue
+        path = safe_path(catalog[reference])
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > remaining:
+            raise ValueError('compact selected sources must be bounded regular files')
+        data = read_bounded(path, remaining)
+        selected[reference] = data
+        remaining -= len(data)
+        if reference == context_reference:
+            context = _decode_json(data)
+            if isinstance(context, dict):
+                retired_reference = retired_model_reference(context, pinned)
+    return selected
+
+
+def _file_hashes(files):
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+def create_compact(prepared, record, report=_RENDER_REPORT, current_inputs=None, sources=None, *, source_paths=None):
     """Publish only an unchanged pinned result and explicitly selected evidence."""
     from ccr.execution.locks import run_locks
     stage, target = _validate_prepared(prepared)
@@ -532,10 +561,10 @@ def create_compact(prepared, record, report=_RENDER_REPORT, current_inputs=None,
                     or not target.exists() or not isinstance(unsigned.get('request'), dict)
                     or unsigned['request'].get('source_manifest_sha256') != _digest(read_compact(target)['manifest'])):
                 raise ValueError('compact attempt was promoted; preserve its reservation')
-        return _create_compact_locked(prepared, record, report, current_inputs, sources)
+        return _create_compact_locked(prepared, record, report, current_inputs, sources, source_paths)
 
 
-def _create_compact_locked(prepared, record, report, current_inputs, sources):
+def _create_compact_locked(prepared, record, report, current_inputs, sources, source_paths):
     stage, target = _validate_prepared(prepared)
     record = bind_compact_record(prepared, record)
     if report is _RENDER_REPORT:
@@ -545,10 +574,33 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources):
     current.setdefault('logical_scope_identity', prepared['logical_scope']['identity'])
     if current != request['review_inputs']:
         raise ValueError('compact current inputs differ from the pinned inputs')
+    payload = safe_path(stage / 'payload')
+    intent_path = safe_path(stage / 'payload-intent.json')
+    retained = read_compact(target)['manifest'] if target.exists() else None
+    reserved_intent = None
+    reserved = retained['hashes'] if retained is not None else {}
+    if intent_path.exists():
+        reserved_intent = read_json(intent_path, max_bytes=METADATA_BYTES_LIMIT)
+        if (not isinstance(reserved_intent, dict)
+                or reserved_intent.get('schema_version') != 1
+                or reserved_intent.get('prepared_sha256') != _digest(prepared)
+                or reserved_intent.get('run_dir') != str(target)
+                or not isinstance(reserved_intent.get('hashes'), dict)):
+            raise ValueError('compact payload differs from its durable intent')
+        reserved = reserved_intent['hashes']
+    if source_paths is not None:
+        if sources is not None:
+            raise ValueError('select compact sources by bytes or by paths')
+        sources = _read_source_catalog(source_paths, request['review_inputs'], reserved)
     selected = _source_bytes(sources)
-    selected = {name: raw for name, raw in selected.items() if not is_retired_model_evidence(name)}
+    reserved_sources = {name: digest for name, digest in reserved.items() if name.startswith('evidence/')}
+    exact_sources = bool(reserved_sources) and _file_hashes(selected) == reserved_sources
+    if not exact_sources and 'evidence/context.json' in selected:
+        context = _decode_json(selected['evidence/context.json'])
+        if isinstance(context, dict):
+            selected.pop(retired_model_reference(context, request['review_inputs']), None)
     verify_assessment_sources(record, selected.__getitem__, captured_inputs=request['review_inputs'])
-    index = _validate_compact_sources(record, request, selected, retaining=True)
+    index = _validate_compact_sources(record, request, selected, retaining=not exact_sources)
     for reference, expected in request['review_inputs']['sources'].items():
         path, _ = parse_reference(canonical_reference(reference, index.get('aliases', {}) if index else {}), field='pinned source')
         if path not in selected or hashlib.sha256(selected[path]).hexdigest() != expected:
@@ -557,12 +609,31 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources):
     if issues:
         raise ValueError('compact selected evidence is incomplete: ' + str(issues[0]))
     from ccr.reporting.render import render
-    canonical_report = render(record)
-    if report is not _RENDER_REPORT and report != canonical_report:
-        raise ValueError('compact report does not match the canonical result')
-    files = {'review.json': archive_bytes(record), 'informe.md': canonical_report.encode('utf-8'), **selected}
+    canonical_report = render(record).encode('utf-8')
+
+    def legacy_report():
+        from ccr.archive.legacy_model_appendix import append_v311_report
+
+        context = _decode_json(selected['evidence/context.json'])
+        events = _decode_json(selected['evidence/compact-execution.json'])
+        return append_v311_report(canonical_report, context, selected.__getitem__, record,
+                                  request['producer']['harness_id'], events)
+
+    # The durable intent can authorize reuse of a matching report. Without it,
+    # an existing compact archive must match a report rebuilt from the request.
+    report_dir = (target if retained is not None else payload) if reserved_intent is not None else None
+    report_bytes = replay_planned_report(
+        report_dir, {'planned_hashes': reserved}, canonical_report,
+        legacy=legacy_report if exact_sources else None, limit=CONTENT_BYTES_LIMIT)
+    if report is not _RENDER_REPORT:
+        accepted_reports = {canonical_report, report_bytes}
+        if report_bytes != canonical_report:
+            accepted_reports.add(empty_legacy_report(canonical_report))
+        if not isinstance(report, str) or report.encode('utf-8') not in accepted_reports:
+            raise ValueError('compact report does not match the canonical result')
+    files = {'review.json': archive_bytes(record), 'informe.md': report_bytes, **selected}
     _validate_content_sizes({name: len(data) for name, data in files.items()})
-    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    hashes = _file_hashes(files)
     manifest = {'schema_version': 1, 'mode': 'compact', 'state': 'complete',
                 'request': request, 'logical_scope': prepared['logical_scope'],
                 'created_at': prepared['created_at'], 'run_id': prepared['run_id'],
@@ -574,19 +645,15 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources):
     files['.review-ownership.json'] = archive_bytes(marker)
     if any(len(files[name]) > METADATA_BYTES_LIMIT for name in ('manifest.json', '.review-ownership.json')):
         raise ValueError('compact metadata exceeds size limit')
-    if target.exists():
-        retained = read_compact(target)
-        if retained['manifest'] != manifest:
-            raise ValueError('compact destination already contains different bytes')
-        return {'review_id': prepared['review_id'], 'run_dir': str(target), 'hashes': hashes, 'mode': 'compact'}
-    payload = safe_path(stage / 'payload')
-    intent_path = safe_path(stage / 'payload-intent.json')
+    if retained is not None and retained != manifest:
+        raise ValueError('compact destination already contains different bytes')
     intent = {'schema_version': 1, 'prepared_sha256': _digest(prepared), 'run_dir': str(target),
-              'hashes': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
-    if intent_path.exists():
-        if read_json(intent_path, max_bytes=1024 * 1024) != intent:
-            raise ValueError('compact payload differs from its durable intent')
-    else:
+              'hashes': _file_hashes(files)}
+    if reserved_intent is not None and reserved_intent != intent:
+        raise ValueError('compact payload differs from its durable intent')
+    if retained is not None:
+        return {'review_id': prepared['review_id'], 'run_dir': str(target), 'hashes': hashes, 'mode': 'compact'}
+    if reserved_intent is None:
         if payload.exists():
             raise ValueError('preexisting compact payload has no durable ownership intent')
         repository_key = hashlib.sha256(request['repository_identity'].encode('utf-8')).hexdigest()[:20]

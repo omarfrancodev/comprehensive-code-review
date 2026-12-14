@@ -8,7 +8,7 @@ import uuid
 
 from ccr.archive.coordination import _locked_run
 from ccr.archive.evidence import (
-    _capture_review_inputs, _input_object, discard_retired_model_fields, is_retired_model_evidence,
+    _capture_review_inputs, _input_object, discard_retired_model_fields, retired_model_reference,
 )
 from ccr.archive.integrity import (
     CHECKPOINT_EVIDENCE_COUNT_LIMIT, CHECKPOINT_EVIDENCE_LIMIT,
@@ -66,9 +66,10 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
         raise ValueError('checkpoint context must be a JSON object')
     transaction = manifest.get('checkpoint_transaction', {})
     planned_hashes = transaction.get('planned_hashes', {})
+    captured_inputs = manifest.get('review_inputs')
+    retired_reference = retired_model_reference(context, captured_inputs)
     if not planned_hashes or planned_hashes.get('pending/context.json') != _digest(_json_bytes(context)):
         discard_retired_model_fields(context)
-    captured_inputs = manifest.get('review_inputs')
     supplied_inputs = context.get('review_inputs')
     if captured_inputs is not None:
         if supplied_inputs is None:
@@ -92,7 +93,7 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
     previous_names = {name.casefold(): name for name in manifest.get('pending_hashes', {})}
     for raw in evidence_inputs or []:
         source = safe_path(raw)
-        if (is_retired_model_evidence(source.name)
+        if ('evidence/' + source.name == retired_reference
                 and 'pending/evidence/' + source.name not in planned_hashes):
             continue
         if not stat.S_ISREG(source.stat().st_mode):

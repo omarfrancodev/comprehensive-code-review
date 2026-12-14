@@ -14,8 +14,13 @@ from ccr.shared.paths import safe_path
 from ccr.workflow import inputs as review_inputs
 
 
-def is_retired_model_evidence(name):
-    return name.casefold() in {'model-usage.json', 'evidence/model-usage.json'}
+def retired_model_reference(context, captured_inputs):
+    """Recognize the declared obsolete ledger without dropping pinned material."""
+    reference = 'evidence/model-usage.json'
+    pinned = (captured_inputs or {}).get('sources', {})
+    if context.get('model_usage_reference') == reference and reference not in pinned:
+        return reference
+    return None
 
 
 def discard_retired_model_fields(context):
@@ -114,7 +119,8 @@ def _check_evidence_target(run, manifest, name):
     if target.exists() and name not in manifest['hashes'] and name not in manifest.get('planned_hashes', {}):
         raise ValueError('refusing to clobber foreign evidence: ' + name)
 
-def _evidence_contents(run, manifest, inputs, *, reserve_context=False, context_bytes=None):
+def _evidence_contents(run, manifest, inputs, *, reserve_context=False, context_bytes=None,
+                       retired_reference=None):
     contents = {}
     seen = {'evidence/context.json'.casefold()} if reserve_context else set()
     remaining = CHECKPOINT_EVIDENCE_LIMIT
@@ -130,7 +136,7 @@ def _evidence_contents(run, manifest, inputs, *, reserve_context=False, context_
     for raw in inputs or []:
         source = safe_path(raw)
         name = 'evidence/' + _evidence_name(source.name)
-        if (is_retired_model_evidence(name)
+        if (name == retired_reference
                 and name not in manifest.get('planned_hashes', {})):
             continue
         if not stat.S_ISREG(source.stat().st_mode):
