@@ -224,10 +224,10 @@ def _reserve_compact(group, stage_name, operation_hash, request, logical, receip
         try:
             build = safe_path(build)
             build.lstat()
-        except OSError as exc:
+        except FileNotFoundError as exc:
             # Atomic rename consumes the build. Do not recreate either end.
             raise unavailable('the publication stage and its original build are unavailable') from exc
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             raise compact_reservation_unavailable(build, operation_id, allocation, exc) from exc
 
     try:

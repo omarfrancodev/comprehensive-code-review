@@ -774,3 +774,68 @@ class ArchiveLocationTests(unittest.TestCase):
             self.assertEqual(ignore.read_bytes(), rules)
             self.assertEqual(self.read(stage / 'prepared.json'), prepared)
             self.assertEqual(self.reserve_compact('local-git-blocked', self.local_root), prepared)
+
+
+    def test_invalid_receipt_reports_path_and_operation_without_unverified_id(self):
+        operation = 'invalid-receipt'
+        scope = record13()['scope']
+        selection = self.write('compact-selection.json', {'mode': 'compact', 'reason': 'Bounded review'})
+        args = ('--selection-input', selection, '--operation-id', operation)
+        with self.default_home():
+            prepared = self.reserve_compact(operation)
+            stage = Path(prepared['staging_dir'])
+            receipt = self.local_root.parent / '.compact-routes' / stage.name / 'root.json'
+            original = receipt.read_bytes()
+            for invalid in (b'{"allocation": {"run_id": "00000000000000000000"},',
+                            b'[' * 2000 + b']' * 2000):
+                with self.subTest(size=len(invalid)):
+                    receipt.write_bytes(invalid)
+                    code, error = self.invoke('prepare-compact', scope, *args)
+                    self.assertEqual(code, 1)
+                    attempt, = error['archive_attempts']
+                    self.assertEqual(attempt['source'], 'compact_coordination')
+                    self.assertEqual(attempt['path'], str(receipt))
+                    self.assertEqual(attempt['operation_id'], operation)
+                    self.assertNotIn('review_id', attempt)
+                    self.assertEqual(receipt.read_bytes(), invalid)
+                    self.assertEqual(self.read(stage / 'prepared.json'), prepared)
+            receipt.write_bytes(original)
+            self.assertEqual(self.reserve_compact(operation), prepared)
+
+    def test_inaccessible_publishing_build_reports_original_error_and_build_path(self):
+        operation = 'denied-build'
+        scope = record13()['scope']
+        selection = self.write('compact-selection.json', {'mode': 'compact', 'reason': 'Bounded review'})
+        args = ('--selection-input', selection, '--operation-id', operation)
+        original_lstat = Path.lstat
+
+        def deny_build(path):
+            if path == build:
+                raise PermissionError(errno.EACCES, 'harness denied build inspection', str(path))
+            return original_lstat(path)
+
+        with self.default_home():
+            with patch.object(compact, '_publish_no_replace', side_effect=OSError(errno.EIO, 'rename failed')):
+                with self.assertRaises(roots.ArchiveLocationError):
+                    self.reserve_compact(operation)
+            receipt, = (self.local_root.parent / '.compact-routes').rglob('root.json')
+            original = receipt.read_bytes()
+            allocation = self.read(receipt)['allocation']
+            self.assertEqual(allocation['phase'], 'publishing')
+            build, = self.global_root.rglob(allocation['build'])
+            saved = self.read(build / 'prepared.json')
+            stage = Path(saved['staging_dir'])
+            with patch.object(Path, 'lstat', deny_build):
+                code, error = self.invoke('prepare-compact', scope, *args)
+            self.assertEqual(code, 1)
+            attempt, = error['archive_attempts']
+            self.assertEqual(attempt['status'], 'recoverable')
+            self.assertEqual(attempt['operation_id'], operation)
+            self.assertEqual(attempt['review_id'], saved['review_id'])
+            self.assertEqual(attempt['path'], str(build))
+            self.assertIn('harness denied build inspection', attempt['error'])
+            self.assertEqual(receipt.read_bytes(), original)
+            self.assertFalse(stage.exists())
+            self.assertEqual(self.read(build / 'prepared.json'), saved)
+            self.assertEqual(self.reserve_compact(operation), saved)
+            self.assertFalse(build.exists())

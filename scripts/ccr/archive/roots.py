@@ -190,6 +190,8 @@ def _read_compact_route(receipt, reservation):
         pin = read_json(receipt, max_bytes=64 * 1024)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except RecursionError as exc:
+        raise ValueError('compact archive routing receipt exceeds the JSON nesting limit') from exc
     if (not isinstance(pin, dict) or pin.get('reservation') != reservation
             or not isinstance(pin.get('archive_root'), str)):
         raise ValueError('compact archive routing receipt is invalid: ' + str(receipt))
@@ -227,7 +229,7 @@ def _compact_route_pin(receipt, previous_receipt, reservation, operation_id):
     for path in (receipt, previous_receipt):
         try:
             pin = _read_compact_route(path, reservation)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise _compact_location_error('compact_coordination', path, operation_id, exc) from exc
         if pin is not None:
             return pin
