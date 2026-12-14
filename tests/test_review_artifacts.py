@@ -397,7 +397,7 @@ class ArchiveTests(unittest.TestCase):
                     self.retain(run)
                 self.assertFalse((run / 'review.json').exists())
 
-    def test_partial_usage_keeps_raw_identity_subtotals_and_reasons(self):
+    def test_partial_usage_keeps_identity_subtotals_and_reasons_without_model(self):
         measured = {'execution_id': 'one', 'phase': 'verification', 'role': 'verifier',
                     'model': 'example', 'harness': 'codex', 'sessions': 1,
                     'usage': {'input_tokens': 10, 'output_tokens': 2},
@@ -409,7 +409,8 @@ class ArchiveTests(unittest.TestCase):
         self.retain(run, measurement_inputs=inputs)
         usage = self.read(run / 'measurements.json')
         self.assertEqual(usage['status'], 'partial')
-        self.assertEqual(usage['runs'], [measured, unknown])
+        projected = {key: value for key, value in measured.items() if key != 'model'}
+        self.assertEqual(usage['runs'], [projected, unknown])
         self.assertEqual(usage['summary']['total_tokens']['known_subtotal'], 12)
         self.assertEqual(usage['summary']['total_tokens']['unknown_runs'], 1)
 
