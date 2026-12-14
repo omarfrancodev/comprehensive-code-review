@@ -10,10 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
     'workflow': ('scopes', 'profiles', 'capabilities', 'reading-strategy', 're-review', 'review-areas', 'reuse'),
     'dimensions': ('design-testability', 'contracts-data', 'security-operation'),
-    'execution': ('reviewers', 'worker-packets', 'workspaces', 'external-cli'),
-    'contracts': ('result-contract', 'identifiers', 'priority-calibration', 'assessment'),
-    'archive': ('artifacts', 'lifecycle-trace', 'recovery', 'history'),
-    'reporting': ('report-format', 'publication', 'delivery', 'handoff'),
+    'execution': ('reviewers', 'worker-packets', 'worker-discovery', 'worker-verification',
+                  'packet-consolidation', 'workspaces', 'external-cli'),
+    'contracts': ('result-contract', 'result-compatibility', 'identifiers', 'priority-calibration', 'assessment'),
+    'archive': ('artifacts', 'compact-artifacts', 'full-artifacts', 'artifact-details',
+                'check-disclosure', 'lifecycle-trace', 'recovery', 'history'),
+    'reporting': ('report-format', 'public-comment-format', 'publication', 'delivery', 'handoff'),
     'maintenance': ('evaluation', 'measurements'),
 }
 
@@ -45,3 +47,42 @@ class ReferenceLayoutTests(unittest.TestCase):
                     continue
                 with self.subTest(source=source.relative_to(ROOT), destination=destination):
                     self.assertTrue((source.parent / unquote(destination)).exists(), 'missing local link')
+
+
+    def test_routed_guides_reach_their_validation_sections(self):
+        routes = {
+            'SKILL.md': (
+                'references/archive/artifacts.md#lookup-and-applicability',
+                'references/execution/worker-discovery.md',
+                'references/execution/worker-verification.md',
+                'references/reporting/public-comment-format.md',
+                'references/contracts/result-contract.md#reconciling-applicability-before-retention',
+            ),
+            'references/archive/artifacts.md': (
+                'compact-artifacts.md',
+                'full-artifacts.md',
+                'lifecycle-trace.md',
+                'check-disclosure.md',
+            ),
+            'references/archive/full-artifacts.md': (
+                'lifecycle-trace.md#late-identity-for-an-original-dispatch',
+                'artifact-details.md#archive-8-input-assignment-and-recovery-records',
+                'recovery.md#inspect-and-recover-an-incomplete-run',
+            ),
+            'references/workflow/review-areas.md': (
+                '../contracts/result-compatibility.md#schema-11-required-purpose-and-dimensions',
+            ),
+        }
+        for source, destinations in routes.items():
+            path = ROOT / source
+            text = path.read_text(encoding='utf-8')
+            for destination in destinations:
+                with self.subTest(source=source, destination=destination):
+                    self.assertIn(f'({destination})', text)
+                    target, _, anchor = destination.partition('#')
+                    if anchor:
+                        headings = re.findall(r'^#{1,6} (.+)$',
+                                              (path.parent / target).read_text(encoding='utf-8'), re.M)
+                        slugs = {re.sub(r'[^\w -]', '', heading.lower()).replace(' ', '-')
+                                 for heading in headings}
+                        self.assertIn(anchor, slugs)

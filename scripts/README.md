@@ -29,7 +29,7 @@ Cada fila indica el contrato principal que consume código vecino, el efecto que
 | `scripts/ccr/cli/packets.py` | Validar paquetes internos y combinar deltas de decisión explícitos. | `main(argv, *, prog) -> int`. | `test_review_packets.py`, `test_script_cli.py` |
 | `scripts/ccr/cli/recovery.py` | Exponer inspección de solo lectura y clasificación acotada. | `main(argv, *, prog) -> int`. | `test_review_recovery.py`, `test_review_latest.py`, `test_script_cli.py` |
 | `scripts/ccr/cli/runner.py` | Aceptar una ejecución configurada con contexto nuevo. | `main(argv, *, prog) -> int`; delega en `execution.runner`. | `test_review_areas.py`, `test_review_execution_policy.py`, `test_script_cli.py` |
-| `scripts/ccr/cli/setup.py` | Validar y guardar un candidato de preparación en una sesión propia. | `main(argv, *, prog) -> int`; expone `profile`, `context`, `event`, `inputs`, `changes`, `materials`, `reuse-context`, `model-usage` y `check-disclosure`. | `test_review_setup.py`, `test_review_reuse_context.py`, `test_script_cli.py`, `test_script_characterization.py` |
+| `scripts/ccr/cli/setup.py` | Validar y guardar un candidato de preparación en una sesión propia. | `main(argv, *, prog) -> int`; expone `profile`, `context`, `event`, `inputs`, `changes`, `materials`, `reuse-context` y `check-disclosure`. | `test_review_setup.py`, `test_review_reuse_context.py`, `test_script_cli.py`, `test_script_characterization.py` |
 | `scripts/ccr/cli/workspace.py` | Exponer operaciones explícitas sobre workspaces Git propios. | `main(argv, *, prog) -> int`. | `test_workspace_layout.py`, `test_review_areas.py`, `test_script_cli.py` |
 
 ## `ccr.shared` — primitivas compartidas
@@ -56,7 +56,6 @@ Cada fila indica el contrato principal que consume código vecino, el efecto que
 | `scripts/ccr/contracts/identifier_types.py` | Definir sintaxis canónica elemental de IDs. | `canonical_id`, `review_id`. | `test_review_contract.py`, `test_script_pure_validation.py` |
 | `scripts/ccr/contracts/identifiers.py` | Canonicalizar y deduplicar IDs/filas con reglas tipadas. | `deduplicate`, `canonicalize_ids`; no cambia el registro original. | `test_review_contract.py`, `test_review_scenarios.py` |
 | `scripts/ccr/contracts/material_inputs.py` | Comprobar que identidades de entradas materiales coincidan con bytes seleccionados. | `validate_material_inputs`, `validate_captured_material_sources`. | `test_review_inputs.py`, `test_review_source_selection.py`, `test_script_pure_validation.py` |
-| `scripts/ccr/contracts/model_usage.py` | Normalizar y validar observaciones de uso declaradas u observadas. | `normalize_model_observation`, `append_model_observation`, `validate_model_usage`; no invoca modelos. | `test_review_model_usage.py`, `test_review_archive8.py` |
 | `scripts/ccr/contracts/packets.py` | Validar paquetes compactos y fusionar deltas explícitos. | `validate`, `merge`; no infiere veredictos. | `test_review_packets.py` |
 | `scripts/ccr/contracts/preflight.py` | Validar requisitos de fase, admisión de eventos nuevos e historia observada de asignaciones. | `validate_assignment_event`, `validate_assignment_history`, `validate_preflight`; la admisión guiada es el modo predeterminado y la retención histórica declara su modo explícitamente. Proyecta recuperaciones sobre la traza original sin reemitirla ni ejecutar checks. | `test_review_preflight.py`, `test_review_closure_consistency.py`, `test_review_check_receipts.py` |
 | `scripts/ccr/contracts/provenance.py` | Validar procedencia registrada de checks y sus referencias. | `validate_check_execution`, `validate_check_sources`. | `test_review_check_provenance.py`, `test_review_traceability_contract.py` |
@@ -140,16 +139,15 @@ La copia de la skill debe conservar completo `scripts/`, incluidos `scripts/__ma
 
 `contracts/checks.py` valida purpose no vacío/sin controles antes de captura; `execution/checks.py` conserva request → receipt 2; findings/receipts/preflight validan igualdad y final 11. `contracts/dimensions.py` valida 27 decisiones/agregados puros. `reporting/blocks.py` comparte origen/delta y listas de cobertura; projections exige contextos editoriales por digest/índice, comment prepara/verifica draft 2. Delivery clasifica purpose/details como PROSE e IDs como STRUCTURAL. Los productores de 3.3/3.4 usaban final 11; los contratos históricos y archivo 8/layout 2 conservan sus versiones.
 
-## Topología, exposición selectiva y modelos (3.5.0)
+## Topología y exposición selectiva (3.5.0)
 
 | Módulo | Responsabilidad y efecto | Contrato principal | Pruebas representativas |
 |---|---|---|---|
 | `scripts/ccr/contracts/check_disclosure.py` | Acreditar pertenencia/bytes de recursos y decidir comando saneado o explicación, sin IO. | `validate_check_disclosure`, `build_disclosure_row`, `input_identity_for`; prueba Git y ancla inicial. | `test_review_check_disclosure.py` |
 | `scripts/ccr/execution/disclosure.py` | Leer únicamente fuentes seleccionadas y verificar catálogo/digests/identidad inicial; sin ejecutar checks. | `read_selected_disclosure`, `SelectedDisclosureSources`. | `test_review_disclosure_integration.py` |
 | `scripts/ccr/reporting/check_disclosure.py` | Proyectar una vista tipada común acreditada para todas las audiencias; puro. | `project_check_disclosure`, `disclosure_view`, `disclosure_lines`. | `test_review_check_disclosure.py`, `test_review_disclosure_integration.py` |
-| `scripts/ccr/reporting/models.py` | Validar/resumir metadata suministrada o retenida y mostrar ausencias por participante conocido; sin consultas a proveedores. | `model_summary`, `model_usage_context`, `model_lines`. | `test_review_model_capture.py`, `test_review_model_usage.py` |
 
-Final 12 hereda la forma de 11 y cambia topología/agregado solo para 12. `contracts/execution.py` clasifica filas históricas/finales con fuentes y conserva el despacho original; 10/11 mantienen sus reglas. La captura de workspace fija el mapa inicial de recursos; checks conserva argv y prueba de bytes junto al recibo de comandos 2. Setup produce candidatos de disclosure y modelos; registro/retención contrastan fuentes e identidades. La proyección nueva usa draft 3 y delivery receipt 2; model ledger 1 sigue privado, sin medir costes ni seleccionar modelos. Los contratos históricos publicados y archive 8/layout 2 mantienen sus versiones.
+Final 12 hereda la forma de 11 y cambia topología/agregado solo para 12. `contracts/execution.py` clasifica filas históricas/finales con fuentes y conserva el despacho original; 10/11 mantienen sus reglas. La captura de workspace fija el mapa inicial de recursos; checks conserva argv y prueba de bytes junto al recibo de comandos 2. Setup produce candidatos de disclosure; registro/retención contrastan fuentes e identidades. La proyección nueva usa draft 3 y delivery receipt 2. Los contratos históricos publicados y archive 8/layout 2 mantienen sus versiones.
 
 
 ### Proyección editorial de publicación

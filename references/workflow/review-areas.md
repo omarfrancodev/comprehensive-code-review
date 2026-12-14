@@ -35,6 +35,6 @@ Use [schema 13 grouped coverage](../contracts/result-contract.md#schema-13-share
 
 ## Historical coverage in schemas 11 and 12
 
-Schemas 11 and 12 stored each dimension as an individual row with `{id, status, details, material, finding_ids}`. Apply the [historical coverage contract](../contracts/result-contract.md#schema-11-required-purpose-and-dimensions) when interpreting these records. Their parent status excludes not-applicable dimensions. It is not applicable when none remain, covered when all are covered, not evaluated when all are not evaluated, and partial otherwise. The parent material flag is true when any dimension has a material gap. Its finding IDs are the sorted distinct union of dimension finding IDs.
+Schemas 11 and 12 stored each dimension as an individual row with `{id, status, details, material, finding_ids}`. Apply the [historical coverage contract](../contracts/result-compatibility.md#schema-11-required-purpose-and-dimensions) when interpreting these records. Their parent status excludes not-applicable dimensions. It is not applicable when none remain, covered when all are covered, not evaluated when all are not evaluated, and partial otherwise. The parent material flag is true when any dimension has a material gap. Its finding IDs are the sorted distinct union of dimension finding IDs.
 
 Schemas 1–10 retain their original coverage shape and bytes. Evaluate historical reuse under its existing applicability rules.

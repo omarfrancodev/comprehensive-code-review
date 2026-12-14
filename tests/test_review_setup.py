@@ -209,7 +209,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(annotations[0]['kind'], 'dispatch-identity')
                 self.assertEqual(setup.build_assignment_event(annotations[0], assignment),
                                  dict(annotations[0], authority=None))
-        for relative in ('SKILL.md', 'references/archive/artifacts.md', 'references/execution/worker-packets.md'):
+        for relative in ('references/archive/full-artifacts.md', 'references/execution/packet-consolidation.md'):
             with self.subTest(document=relative):
                 self.assertTrue('dispatch-identity/unchanged' in (root / relative).read_text(encoding='utf-8'), relative)
 

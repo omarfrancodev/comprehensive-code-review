@@ -204,4 +204,4 @@ python /absolute/skill/scripts artifacts validate \
 
 If any step fails, preserve this exact run/session and inspect its reported transaction. A different request is not a retry. Recovery and explicitly abandoned unprepared restarts are documented in [recovery.md](../../references/archive/recovery.md). `archive7-lifecycle.md` remains historical guidance only.
 
-For checks, retain selected input/argv/resource proof before cleanup and use the same validated disclosure in public and portable views. Model metadata is optional and outside the ordinary workflow. See [check disclosure and optional model provenance](check-disclosure-and-models.md) for an explicitly requested capture using synthetic values and for the difference between an original test and a CCR reproduction.
+For checks, retain selected input/argv/resource proof before cleanup and use the same validated disclosure in public and portable views. See the [check disclosure example](check-disclosure.md).
