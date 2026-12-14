@@ -5,6 +5,7 @@ from datetime import datetime
 import hashlib
 import json
 import re
+import stat
 from pathlib import Path
 
 from ccr.archive import layout as review_layout
@@ -13,7 +14,8 @@ from ccr.archive.inspection import (
     _abandoned_source_action, _action, _recover_source_action, _superseded_actions, classify_candidate,
 )
 from ccr.archive.reader import (
-    _digest, _repository_group, _slug, load_run as _load_run, select_output_root,
+    _digest, _repository_group, _slug, load_run as _load_run,
+    local_output_root, select_output_root, uses_default_root,
 )
 from ccr.archive.restart_observations import (
     _diagnostic_recovery_route,
@@ -33,6 +35,7 @@ RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z--[A-Za-z0-9_-]{1,36}--[0-9a-f]{20}')
 OLD_RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}-[0-9a-f]{20}')
 LOOKUP_REPORT_BYTES = 8 * 1024 * 1024
 LOOKUP_CURSOR_BYTES = 2048
+LOCAL_CURSOR_PREFIX = 'local.'
 
 
 def _cursor_encode(repository_group, scope_digest, group_name, run_name):
@@ -215,7 +218,7 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
     repo = safe_path(repo)
     repo = safe_path(_git(repo, 'rev-parse', '--show-toplevel'))
     identity = repository_identity(repo)
-    root = select_output_root(repo, archive_root)
+    automatic = uses_default_root(archive_root)
     repo_group = _repository_group(identity)
     logical = review_layout.logical_scope(scope, logical_scope_input)
     exact_group = review_layout.scope_group(logical)
@@ -227,21 +230,71 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
             raise ValueError('current inputs must refer to the exact requested lookup scope')
         current_inputs.setdefault('logical_scope_identity', logical['identity'])
     legacy_prefix = _legacy_scope_prefix(scope)
-    after = _cursor_decode(cursor, repo_group, scope_digest,
+    local_cursor = isinstance(cursor, str) and cursor.startswith(LOCAL_CURSOR_PREFIX)
+    if local_cursor and not automatic:
+        raise ValueError('local archive cursor requires automatic root selection')
+    start_root = int(local_cursor)
+    inner_cursor = cursor[len(LOCAL_CURSOR_PREFIX):] if local_cursor else cursor
+    after = _cursor_decode(inner_cursor, repo_group, scope_digest,
                            tuple(item for item in (exact_group, legacy_prefix) if item))
+    candidates = []
+    search_complete = True
+    has_more = False
+    last = None
+    readable_roots = []
+    for index in range(start_root, 2 if automatic else 1):
+        try:
+            root = local_output_root(repo) if index else select_output_root(repo, archive_root)
+            if root is None:  # A bare main repository has no local archive.
+                continue
+        except (OSError, RuntimeError, ValueError):
+            if not automatic:
+                raise
+            search_complete = False
+            continue
+        readable_roots.append(root)
+        for key, candidate in _scan_candidates(
+                root, repo_group, identity, scope, current_inputs, logical, exact_group, legacy_prefix,
+                after if index == start_root else None):
+            if key is None:
+                search_complete = False
+                continue
+            if len(candidates) == limit:
+                has_more = True
+                break
+            candidates.append(candidate)
+            last = index, key
+        if has_more:
+            break
+    next_cursor = None
+    if has_more:
+        index, (group_name, run_name) = last
+        next_cursor = _cursor_encode(repo_group, scope_digest, group_name, run_name)
+        if index:
+            next_cursor = LOCAL_CURSOR_PREFIX + next_cursor
+    history_truncated = False
+    if include_history and cursor is None:
+        for root in readable_roots:
+            truncated, complete = _add_history(root, repo_group, logical, candidates, limit)
+            history_truncated |= truncated
+            search_complete &= complete
+    return {'schema_version': 1, 'candidates': candidates, 'next_cursor': next_cursor,
+            'truncated': has_more or history_truncated, 'search_complete': search_complete}
+
+
+def _scan_candidates(root, repo_group, identity, scope, current_inputs, logical, exact_group, legacy_prefix, after):
+    """Yield candidates in cursor order. An unreadable native group yields an empty pair."""
     repository_path = root / repo_group
     try:
         repository_path = safe_path(repository_path)
-        groups = sorted(repository_path.iterdir(), key=lambda path: path.name) if repository_path.is_dir() else []
+        groups = sorted(repository_path.iterdir(), key=lambda path: path.name)
+    except FileNotFoundError:
+        return
     except (OSError, ValueError):
-        return {'schema_version': 1, 'candidates': [], 'next_cursor': None,
-                'truncated': False, 'search_complete': False}
+        yield None, None
+        return
 
     # Listing names is confined to the selected logical group inside this repository.
-    candidates = []
-    has_more = False
-    search_complete = True
-    last_key = None
     for group_path in groups:
         group_name = group_path.name
         if group_name != exact_group and not (legacy_prefix and group_name.startswith(legacy_prefix)):
@@ -250,12 +303,12 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
             group_path = safe_path(group_path)
             if not group_path.is_dir():
                 if group_name == exact_group:
-                    search_complete = False
+                    yield None, None
                 continue
             runs = sorted(group_path.iterdir(), key=lambda path: path.name)
         except (OSError, ValueError):
             if group_name == exact_group:
-                search_complete = False
+                yield None, None
             continue
         for run_path in runs:
             run_name = run_path.name
@@ -289,47 +342,43 @@ def find_candidates(repo, scope, *, archive_root=None, limit=20, cursor=None, cu
                              'differences': [],
                              'actions': [_action('preserve', 'Candidate ownership or integrity could not be verified: '
                                                  + str(exc)[:300])]}
-            if len(candidates) == limit:
-                has_more = True
-                break
-            candidates.append(candidate)
-            last_key = key
-        if has_more:
-            break
-    next_cursor = (_cursor_encode(repo_group, scope_digest, last_key[0], last_key[1])
-                   if has_more and last_key else None)
-    history_truncated = False
-    if include_history and cursor is None:
-        history_root = root / '.historical' / repo_group
-        if history_root.is_dir():
-            try:
+            yield key, candidate
 
-                history_dirs = sorted(history_root.iterdir(), key=lambda path: path.name)
-                for history_dir in history_dirs:
-                    if not history_dir.is_dir():
-                        continue
-                    try:
-                        verified = history_ops.verify_history(history_dir)
-                        consultation = verified['consultation']
-                        prior_scope = consultation.get('scope')
-                        prior_logical = review_layout.logical_scope(prior_scope)
-                        if prior_logical['identity'] != logical['identity']:
-                            continue
-                        row = {'kind': 'historical_port', 'history_dir': str(history_dir),
-                               'port_id': verified['port_id'], 'scope': prior_scope,
-                               'integrity': 'verified_package', 'applicability': 'unknown',
-                               'actions': [_action('show_history', 'Show as historical consultation; freshness is unknown.')]}
-                        if len(candidates) >= limit:
-                            history_truncated = True
-                            break
-                        candidates.append(row)
-                    except (OSError, ValueError, TypeError, KeyError):
-                        # Invalid packages are not surfaced as usable historical results.
-                        continue
-            except OSError:
-                history_truncated = True
-    return {'schema_version': 1, 'candidates': candidates, 'next_cursor': next_cursor,
-            'truncated': has_more or history_truncated, 'search_complete': search_complete}
+
+def _add_history(root, repo_group, logical, candidates, limit):
+    try:
+        history_root = safe_path(root / '.historical' / repo_group)
+        history_dirs = sorted(history_root.iterdir(), key=lambda path: path.name)
+    except FileNotFoundError:
+        return False, True
+    except (OSError, ValueError):
+        return False, False
+    complete = True
+    for history_dir in history_dirs:
+        try:
+            if not stat.S_ISDIR(history_dir.lstat().st_mode):
+                continue
+            verified = history_ops.verify_history(history_dir)
+            consultation = verified['consultation']
+            prior_scope = consultation.get('scope')
+            prior_logical = review_layout.logical_scope(prior_scope)
+            if prior_logical['identity'] != logical['identity']:
+                continue
+            if len(candidates) >= limit:
+                return True, complete
+            candidates.append({
+                'kind': 'historical_port', 'history_dir': str(history_dir),
+                'port_id': verified['port_id'], 'scope': prior_scope,
+                'integrity': 'verified_package', 'applicability': 'unknown',
+                'actions': [_action('show_history', 'Show as historical consultation. Freshness is unknown.')],
+            })
+        except OSError:
+            complete = False
+        except (ValueError, TypeError, KeyError) as exc:
+            if isinstance(exc.__cause__, OSError):
+                complete = False
+    return False, complete
+
 
 def select_latest(repo, scope, *, current_inputs, logical_scope_input=None, archive_root=None, max_scan=10000):
     """Explicit historical consultation; selection does not establish applicability."""
@@ -392,10 +441,11 @@ def latest_verified_candidate(repo, scope, *, current_inputs, logical_scope_inpu
     verified_inputs = review_inputs.normalize_inputs(current_inputs)
     verified_inputs.setdefault('logical_scope_identity', logical['identity'])
     try:
-        checked = _candidate(Path(selected['run_dir']), review_layout.scope_group(logical),
-                             repository_identity(repo), select_output_root(repo, archive_root),
+        run = Path(selected['run_dir'])
+        root = run.parents[2] if uses_default_root(archive_root) else select_output_root(repo, archive_root)
+        checked = _candidate(run, review_layout.scope_group(logical), repository_identity(repo), root,
                              scope, verified_inputs, logical)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
         checked = None
     if (checked is None or checked.get('integrity') != 'report_verified'
             or checked.get('state') != 'complete'

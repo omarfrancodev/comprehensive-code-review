@@ -28,6 +28,7 @@ from ccr.archive.integrity import (
 )
 from ccr.archive.intent_contracts import _validate_cleanup_metadata, normalize_transfer_history
 from ccr.archive.reader import MARKER, load_run as _load_run, select_output_root, _validate_layout
+from ccr.archive.roots import select_writable_root
 from ccr.archive.restart_observations import resource_availability as _resource_availability
 from ccr.archive.restart_state import (
     _active_restart_operation, _assert_not_restart_abandoned,
@@ -285,7 +286,6 @@ def prepare(repo, scope_file, skill_version, harness, output_root=None, previous
         harness_identity = copy.deepcopy(_harness_identity)
     identity = repository_identity(repo)
     repository_key = _digest(identity.encode('utf-8'))[:20]
-    root = select_output_root(repo, output_root)
     previous = None
     if previous_run is not None:
         old, old_manifest, old_marker = _load_run(previous_run)
@@ -304,6 +304,12 @@ def prepare(repo, scope_file, skill_version, harness, output_root=None, previous
         if old_manifest['repository_key'] != repository_key:
             raise ValueError('previous run belongs to a different repository')
         previous = str(old)
+    temporary_paths = tuple(temporary_paths or ())
+    group = Path(_repository_group(identity)) / review_layout.scope_group(logical)
+    if _restart_reservation is not None or _compact_reservation is not None:
+        root = select_output_root(repo, output_root)
+    else:
+        root = select_writable_root(repo, output_root, group, temporary_paths=temporary_paths)
     manifest = {'schema_version': ARCHIVE_SCHEMA_VERSION, 'layout_version': review_layout.LAYOUT_VERSION,
                 'logical_scope': logical, 'logical_scope_input': copy.deepcopy(logical_scope_input),
                 'skill_version': skill_version, 'harness': harness,
@@ -365,7 +371,7 @@ def prepare(repo, scope_file, skill_version, harness, output_root=None, previous
                             'source_reservation': intent['source_reservation']})
     manifest['temporary_paths'] = _temporary_paths(temporary_paths, manifest)
     manifest['temporary_manifests'] = _temporary_manifests(manifest['temporary_paths'], manifest)
-    scoped = root / _repository_group(identity) / review_layout.scope_group(logical)
+    scoped = root / group
     reservation_file = '.review-restart-reservation.json'
     if _restart_reservation is not None or _compact_reservation is not None:
         intent = _restart_reservation if _restart_reservation is not None else _compact_reservation

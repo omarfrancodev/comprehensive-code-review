@@ -1412,7 +1412,7 @@
                 "choices": null,
                 "const": null,
                 "metavar": null,
-                "help": "Explicit archive root; defaults to ~/.comprehensive-code-review/reviews",
+                "help": "Explicit archive root; automatic lookup searches the home and local archives",
                 "mutex_groups": []
               },
               {

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import re
 
 from ccr.archive import layout as review_layout
@@ -191,8 +192,8 @@ def verify_history(history_dir: Path) -> dict:
     directory = safe_path(history_dir)
     if not directory.is_dir():
         raise HistoryError('historical consultation package is not a directory')
-    files = {path.name for path in directory.iterdir() if path.is_file()}
-    if files != HISTORY_FILES or any(path.is_dir() for path in directory.iterdir()):
+    files = {path.name: path.lstat().st_mode for path in directory.iterdir()}
+    if set(files) != HISTORY_FILES or not all(stat.S_ISREG(mode) for mode in files.values()):
         raise HistoryError('historical consultation package inventory must contain exactly three files')
     metadata_bytes = _read(directory / '.ccr-history.json', METADATA_LIMIT, 'historical package metadata')
     consultation_bytes = _read(directory / 'consulta.json', METADATA_LIMIT, 'historical consultation record')
