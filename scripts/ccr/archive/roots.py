@@ -163,13 +163,23 @@ def compact_publication_error(stage, operation_id, allocation, error):
 
 
 def save_compact_route(receipt, operation_id, stage, root, allocation, *, existing_allocation):
-    if receipt is not None:
-        try:
-            atomic_write(receipt, archive_bytes({'schema_version': 4, 'reservation': stage,
-                                                'archive_root': str(root), 'allocation': allocation}))
-        except OSError as exc:
-            raise _compact_location_error('compact_coordination', receipt, operation_id, exc,
-                                          existing_allocation) from exc
+    if receipt is None:
+        return
+    snapshot = {'schema_version': 4, 'reservation': stage,
+                'archive_root': str(root), 'allocation': allocation}
+    try:
+        atomic_write(receipt, archive_bytes(snapshot))
+    except OSError as exc:
+        if existing_allocation is None:
+            # Replacement may have succeeded before staging cleanup failed.
+            try:
+                recorded = _read_compact_route(receipt, stage)
+            except (OSError, ValueError):
+                recorded = None
+            if recorded == snapshot:
+                existing_allocation = allocation
+        raise _compact_location_error('compact_coordination', receipt, operation_id, exc,
+                                      existing_allocation) from exc
 
 
 def _read_compact_route(receipt, reservation):
@@ -277,6 +287,7 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
 
     with run_locks([operation_dir]):
         pin = _compact_route_pin(receipt, previous_receipt, reservation, operation_id)
+        configured_local_retry = False
         if pin is None:
             root = (_unreserved_compact_root(repo, group, reservation, local) if automatic
                     else _explicit_compact_root(repo, output_root, group, reservation))
@@ -284,7 +295,9 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
             root = Path(pin['archive_root'])
             if not automatic or root != local:
                 try:
-                    selected = select_output_root(repo, output_root)
+                    if root == local and output_root is None:
+                        configured_local_retry = safe_path(preferred_output_path(output_root)) == root
+                    selected = root if configured_local_retry else select_output_root(repo, output_root)
                 except (OSError, ValueError) as exc:
                     raise compact_reservation_unavailable(root / group / reservation, operation_id,
                                                           pin.get('allocation'), exc) from exc
@@ -293,8 +306,14 @@ def compact_output_route(repo, output_root, group, reservation, operation_id):
                                                           pin.get('allocation'), 'archive root changed')
         if _overlaps_coordination(root, coordination):
             _reject_overlapping_archive(root, group, reservation, operation_id, pin)
-        if automatic and root == local:
-            _ignore_local_archive(safe_path(local))
+        if root == local and (automatic or configured_local_retry):
+            try:
+                _ignore_local_archive(safe_path(local))
+            except (OSError, ValueError) as exc:
+                if pin:
+                    raise compact_reservation_unavailable(root / group / reservation, operation_id,
+                                                          pin.get('allocation'), exc) from exc
+                raise
         yield root, receipt, pin
 
 

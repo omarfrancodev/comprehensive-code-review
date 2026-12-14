@@ -473,8 +473,9 @@ def _write_exact(path, data):
                 raise ValueError('compact staging contains different bytes')
             if len(current) < len(data):
                 stream.write(data[len(current):])
-                stream.flush()
-                os.fsync(stream.fileno())
+            # Complete bytes can be visible after an earlier fsync failure.
+            stream.flush()
+            os.fsync(stream.fileno())
 
 
 def _publish_no_replace(source, target):

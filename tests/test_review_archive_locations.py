@@ -660,3 +660,117 @@ class ArchiveLocationTests(unittest.TestCase):
             self.assertEqual(attempt['review_id'], interrupted.exception.attempts[0]['review_id'])
             self.assertEqual(attempt['operation_id'], 'invalid-build')
             self.assertEqual(manifest.read_bytes(), b'{broken')
+
+
+    def test_configured_local_root_can_resume_only_its_pinned_reservation(self):
+        with self.default_home():
+            with self.deny_writes(self.global_root):
+                original = self.reserve_compact('configured-local')
+            self.assertEqual(Path(original['run_dir']).parents[2], self.local_root)
+            with patch.dict(os.environ, {'CCR_ARTIFACTS_DIR': str(self.local_root)}):
+                self.assertEqual(self.reserve_compact('configured-local'), original)
+                with self.assertRaisesRegex(ValueError, 'outside repository worktrees'):
+                    self.reserve_compact('fresh-configured-local')
+            alternate = self.root / 'alternate-archive'
+            with patch.dict(os.environ, {'CCR_ARTIFACTS_DIR': str(alternate)}):
+                with self.assertRaisesRegex(roots.ArchiveLocationError, 'archive root changed') as blocked:
+                    self.reserve_compact('configured-local')
+            self.assertEqual(blocked.exception.attempts[0]['review_id'], original['review_id'])
+            self.assertFalse(alternate.exists())
+
+    def test_retry_synchronizes_complete_build_files_before_publishing(self):
+        real_write = compact._write_exact
+        real_fsync = os.fsync
+        active = None
+        calls = []
+
+        def write(path, data):
+            nonlocal active
+            active = path.name
+            try:
+                return real_write(path, data)
+            finally:
+                active = None
+
+        def sync(descriptor):
+            if active is not None:
+                calls.append(active)
+                if active == rejected:
+                    raise OSError(errno.EIO, 'simulated fsync failure')
+            return real_fsync(descriptor)
+
+        with self.default_home(), patch.object(compact, '_write_exact', side_effect=write), \
+                patch.object(compact.os, 'fsync', side_effect=sync):
+            for target in ('prepared.json', '.reservation.json'):
+                with self.subTest(file=target):
+                    operation = 'resync-' + ('prepared' if target == 'prepared.json' else 'marker')
+                    rejected = target
+                    expected = None
+                    for _ in range(2):
+                        calls.clear()
+                        with self.assertRaisesRegex(roots.ArchiveLocationError, 'simulated fsync failure') as blocked:
+                            self.reserve_compact(operation)
+                        attempt, = blocked.exception.attempts
+                        self.assertIn(target, calls)
+                        build = Path(attempt['path'])
+                        current = (build, attempt['review_id'], (build / target).read_bytes())
+                        if expected is not None:
+                            self.assertEqual(current, expected)
+                        expected = current
+                        stage = Path(self.read(build / 'prepared.json')['staging_dir'])
+                        receipt = self.local_root.parent / '.compact-routes' / stage.name / 'root.json'
+                        self.assertEqual(self.read(receipt)['allocation']['phase'], 'allocated')
+                        self.assertFalse(stage.exists())
+                    calls.clear()
+                    rejected = None
+                    result = self.reserve_compact(operation)
+                    self.assertEqual(calls, ['prepared.json', '.reservation.json'])
+                    self.assertEqual(result['review_id'], expected[1])
+                    self.assertFalse(expected[0].exists())
+
+    def test_initial_receipt_acknowledgment_error_reports_durable_id(self):
+        real = roots.atomic_write
+
+        def lose_acknowledgment(receipt, data):
+            real(receipt, data)
+            raise OSError(errno.EIO, 'initial receipt acknowledgment lost')
+
+        with self.default_home():
+            with patch.object(roots, 'atomic_write', side_effect=lose_acknowledgment):
+                with self.assertRaisesRegex(roots.ArchiveLocationError, 'acknowledgment lost') as blocked:
+                    self.reserve_compact('allocated-ack')
+            attempt, = blocked.exception.attempts
+            self.assertEqual(attempt['operation_id'], 'allocated-ack')
+            saved = self.read(Path(attempt['path']))['allocation']
+            self.assertEqual(saved['phase'], 'allocated')
+            self.assertEqual(attempt['review_id'], 'CR-' + saved['run_id'])
+            self.assertEqual(list(self.global_root.rglob('prepared.json')), [])
+            self.assertEqual(self.reserve_compact('allocated-ack')['review_id'], attempt['review_id'])
+
+    def test_local_git_rejection_reports_pinned_stage_without_rewriting_rules(self):
+        ignore = self.local_root.parent / '.gitignore'
+        ignore.parent.mkdir()
+        rules = b'# Existing repository preferences\n/.gitignore\n'
+        ignore.write_bytes(rules)
+        with self.default_home():
+            prepared = self.reserve_compact('local-git-blocked', self.local_root)
+            stage = Path(prepared['staging_dir'])
+            cli_scope = record13()['scope']
+            selection = self.write('compact-selection.json', {'mode': 'compact', 'reason': 'Bounded review'})
+            args = ('--selection-input', selection, '--operation-id', 'local-git-blocked')
+            for configured in (False, True):
+                with self.subTest(configured=configured):
+                    if configured:
+                        with patch.dict(os.environ, {'CCR_ARTIFACTS_DIR': str(self.local_root)}):
+                            code, error = self.invoke('prepare-compact', cli_scope, *args)
+                    else:
+                        code, error = self.invoke('prepare-compact', cli_scope, *args)
+                    self.assertEqual(code, 1)
+                    attempt, = error['archive_attempts']
+                    self.assertIn('Git must ignore', attempt['error'])
+                    self.assertEqual(attempt['operation_id'], 'local-git-blocked')
+                    self.assertEqual(attempt['review_id'], prepared['review_id'])
+                    self.assertEqual(attempt['path'], str(stage))
+            self.assertEqual(ignore.read_bytes(), rules)
+            self.assertEqual(self.read(stage / 'prepared.json'), prepared)
+            self.assertEqual(self.reserve_compact('local-git-blocked', self.local_root), prepared)
