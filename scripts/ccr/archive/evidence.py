@@ -3,24 +3,59 @@ import copy
 import hashlib
 import json
 import os
+from pathlib import Path
 import stat
 
 from ccr.archive.integrity import CHECKPOINT_EVIDENCE_LIMIT, _evidence_name, _retained_name
+from ccr.contracts.material_inputs import captured_material_matches
 from ccr.contracts.references import parse_reference
 from ccr.contracts.reference_index import reference_source_paths, REFERENCE_SOURCE_BYTES_LIMIT
 from ccr.contracts.receipts import is_receipt_reference
+from ccr.shared.encoding import decode_json
 from ccr.shared.json_io import read_bounded, read_json
 from ccr.shared.paths import safe_path
 from ccr.workflow import inputs as review_inputs
 
 
-def retired_model_reference(context, captured_inputs):
+RETIRED_MODEL_REFERENCE = 'evidence/model-usage.json'
+REFERENCE_INDEX = 'evidence/reference-index.json'
+
+
+def retired_model_reference(context, captured_inputs, *, read_index=None):
     """Recognize the declared obsolete ledger without dropping pinned material."""
-    reference = 'evidence/model-usage.json'
+    reference = RETIRED_MODEL_REFERENCE
     pinned = (captured_inputs or {}).get('sources', {})
-    if context.get('model_usage_reference') == reference and reference not in pinned:
-        return reference
-    return None
+    if context.get('model_usage_reference') != reference or reference in pinned:
+        return None
+    if read_index is not None and context.get('reference_index') == REFERENCE_INDEX and REFERENCE_INDEX in pinned:
+        raw = read_index(REFERENCE_INDEX)
+        if isinstance(raw, bytes) and _digest(raw) == pinned[REFERENCE_INDEX]:
+            try:
+                index = decode_json(raw)
+                reference_source_paths(index)
+            except (TypeError, ValueError):
+                return reference  # The ordinary input gates diagnose an invalid index.
+            if any(row['reference'] == reference and
+                   captured_material_matches(pinned, reference, row['sha256'], index['aliases'])
+                   for row in index['inputs']):
+                return None
+    return reference
+
+
+def retired_model_reference_for_files(run, manifest, context, inputs, *, max_bytes=REFERENCE_SOURCE_BYTES_LIMIT):
+    """Look only at the index among the selected or already inventoried files."""
+    def read_index(name):
+        filename = name.split('/', 1)[1]
+        for raw in inputs:
+            if _evidence_name(Path(raw).name) == filename:
+                return read_bounded(raw, max_bytes)
+        for inventory, path in (('planned_hashes', name), ('hashes', name),
+                                ('pending_hashes', 'pending/' + name)):
+            if path in manifest.get(inventory, {}) and (run / path).is_file():
+                return read_bounded(run / path, max_bytes)
+        return None
+
+    return retired_model_reference(context, manifest.get('review_inputs'), read_index=read_index)
 
 
 def discard_retired_model_fields(context):

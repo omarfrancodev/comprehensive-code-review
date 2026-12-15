@@ -14,14 +14,14 @@ from ccr.contracts.assessment import source_references, verify_sources as verify
 from ccr.contracts.dispatch import is_identity_annotation
 from ccr.archive.evidence import (
     _capture_review_inputs, _check_evidence_target, _evidence_contents, _input_object,
-    discard_retired_model_fields, retired_model_reference, selected_source_bytes, select_preflight_sources,
+    discard_retired_model_fields, retired_model_reference_for_files, selected_source_bytes, select_preflight_sources,
 )
 from ccr.archive.integrity import (
     CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT, _retained_name,
     verify_files as _verify_files,
 )
 from ccr.archive.reader import load_run as _load_run
-from ccr.archive.legacy_report import replay_planned_report
+from ccr.archive.legacy_report import replay_full_report, replay_planned_report
 from ccr.archive.transactions import _append_trace_events, _milestone, _recover_trace, save_manifest as _save_manifest
 from ccr.shared.encoding import archive_bytes as _json_bytes
 from ccr.shared.git import git as _git
@@ -583,7 +583,8 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
                              max_bytes=PENDING_CONTEXT_LIMIT if keeps_context else None)
                if context_input is not None else None)
     planned_hashes = manifest.get('planned_hashes', {})
-    retired_reference = retired_model_reference(context or {}, manifest.get('review_inputs'))
+    evidence_inputs = tuple(evidence_inputs or ())
+    retired_reference = retired_model_reference_for_files(run, manifest, context or {}, evidence_inputs)
     if context is not None and (not planned_hashes
             or planned_hashes.get('evidence/context.json') != _digest(_json_bytes(context))):
         discard_retired_model_fields(context)
@@ -630,19 +631,10 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
             sources.update(rebound)
         _execution_gate(run, dict(manifest, executors=executors), value, sources)
     canonical_report = render_review(value).encode('utf-8')
-
-    def legacy_report():
-        from ccr.archive.legacy_model_appendix import append_v311_report
-
-        def source(name):
-            return selected_source_bytes(run, manifest, contents, name)
-
-        context = json.loads(source('evidence/context.json'))
-        events = [json.loads(line) for line in source(review_trace.NAME).splitlines()]
-        return append_v311_report(canonical_report, context, source, value, manifest.get('harness_id'), events)
-
-    contents['informe.md'] = replay_planned_report(
-        run, manifest, canonical_report, legacy=legacy_report if keeps_context else None)
+    if keeps_context:
+        contents['informe.md'] = replay_full_report(run, manifest, contents, value, canonical_report)
+    else:
+        contents['informe.md'] = replay_planned_report(run, manifest, canonical_report)
     if handoff_context_input is not None:
         manifest['handoff_context'] = _handoff_context(handoff_context_input, value, contents, manifest)
     if handoff or 'handoff.md' in manifest['hashes'] or 'handoff.md' in manifest.get('planned_hashes', {}):

@@ -1,4 +1,5 @@
 """Exercise byte-exact replay of old archives and selection of same-named material."""
+import argparse
 from contextlib import redirect_stdout
 import hashlib
 from io import StringIO
@@ -8,9 +9,13 @@ import unittest
 from unittest.mock import patch
 
 import test_review_checkpoints as full_fixtures
+import test_review_closure_consistency as closure_fixtures
 import test_review_compact_archive as compact_fixtures
 
-from ccr.archive import compact, lifecycle, retention
+from ccr.archive import compact, lifecycle, resources, retention
+from ccr.archive import trace
+from ccr.archive.checkpoints import checkpoint
+from ccr.archive.legacy_model_appendix import append_v311_report
 from ccr.cli.artifacts import main, preflight_run
 from ccr.reporting.render import render
 from ccr.shared.encoding import archive_bytes
@@ -18,6 +23,7 @@ from ccr.shared.encoding import archive_bytes
 
 REFERENCE = 'evidence/model-usage.json'
 INDEX = 'evidence/reference-index.json'
+ALIAS = 'evidence/project/model-usage.json'
 # Frozen from CCR 3.11.0 with observed participants and no captured model.
 APPENDIX = """
 ### Modelos por participante
@@ -112,6 +118,126 @@ class FullArchiveReplayTests(unittest.TestCase):
         self.assertNotIn(b'Modelos por participante', (run / 'informe.md').read_bytes())
 
 
+    def test_full_replays_written_legacy_report_over_eight_mib(self):
+        case = self.fixture
+        run, context_file, packets = case.prepare_promotable_checkpoint()
+        context = case.read(context_file)
+        diagnostics = 'fixture has no model capture'
+        context['model_usage_diagnostics'] = [diagnostics]
+        context_file = case.write('large-context.json', context)
+        record = case.final_record(run)
+        record['verdict_reason'] = 'A' * (8 * 1024 * 1024)
+        final = case.write('large-final.json', record)
+        self.assertLess(final.stat().st_size, 16 * 1024 * 1024)
+        original_report = render(record).encode('utf-8') + APPENDIX + ('- ' + diagnostics + '\n').encode('utf-8')
+        self.assertGreater(len(original_report), 8 * 1024 * 1024)
+        original_retain = retention._retain_data
+        original_write = retention.atomic_write
+
+        def old_retention(run, manifest, marker, contents):
+            contents.update({'evidence/context.json': archive_bytes(context), 'informe.md': original_report})
+            return original_retain(run, manifest, marker, contents)
+
+        def stop_after_report(path, data, **kwargs):
+            original_write(path, data, **kwargs)
+            if path == run / 'informe.md':
+                raise OSError('interrupted after large report')
+
+        options = dict(input_file=final, context_input=context_file, evidence_inputs=packets)
+        with patch.object(retention, '_retain_data', side_effect=old_retention), \
+                patch.object(retention, 'atomic_write', side_effect=stop_after_report):
+            with self.assertRaisesRegex(OSError, 'interrupted after large report'):
+                retention.retain(run, **options)
+        report_path = run / 'informe.md'
+        planned = case.read(run / 'cierre.json')['planned_hashes']['informe.md']
+        self.assertEqual(sha256(report_path.read_bytes()), planned)
+        retained = retention.retain(run, **options)
+        self.assertEqual(report_path.read_bytes(), original_report)
+        self.assertEqual(retained['hashes']['informe.md'], planned)
+
+
+class FullArchiveAliasAndCloseTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = closure_fixtures.ClosureConsistencyTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+
+    def test_alias_pinned_material_survives_full_preflight_checkpoint_and_retain(self):
+        fixture = self.fixture
+        case = fixture.make_guided_run(complete_capture=True, notes_name='model-usage.json', notes_alias=ALIAS)
+        run = case['run']
+        context = fixture.read(case['context'])
+        context['model_usage_reference'] = REFERENCE
+        context_file = fixture.write('declared-context.json', context)
+        self.assertIn(ALIAS, context['review_inputs']['sources'])
+        self.assertNotIn(REFERENCE, context['review_inputs']['sources'])
+        inputs = sorted(case['evidence_inputs'], key=lambda path: path.name != 'model-usage.json')
+        result, status = preflight_run(run, context_file, phase='retain',
+                                       input_file=case['record'], evidence_inputs=inputs)
+        self.assertEqual(status, 0, result)
+        saved = checkpoint(run, context_input=context_file, input_record=case['record'],
+                           evidence_inputs=inputs, phase='report')
+        self.assertEqual(saved['gate_errors'], [])
+        self.assertEqual((run / 'pending' / REFERENCE).read_bytes(), case['notes'])
+        retention.retain(run, input_file=case['record'], context_input=context_file, evidence_inputs=inputs)
+        self.assertEqual((run / REFERENCE).read_bytes(), case['notes'])
+        self.assertNotIn('model_usage_reference', fixture.read(run / 'evidence/context.json'))
+
+    def test_close_rebuilds_reserved_appendix_after_late_dispatch_identity(self):
+        fixture = self.fixture
+        case = fixture.make_guided_run(complete_capture=True, owned_session=True, late_dispatch=True,
+                                       annotate_dispatch=False, capture_dispatch=True, profile='deep')
+        run = case['run']
+        context = fixture.read(case['context'])
+        context['model_usage_diagnostics'] = ['fixture has no model capture']
+
+        def historical_appendix(report, record, manifest):
+            events = [json.loads(line) for line in (run / trace.NAME).read_bytes().splitlines()]
+            return append_v311_report(report, context, lambda name: (run / name).read_bytes(),
+                                      record, manifest['harness_id'], events)
+
+        original_retain = retention._retain_data
+        original_write = retention.atomic_write
+
+        def old_retention(run, manifest, marker, contents):
+            record = json.loads(contents['review.json'])
+            contents['evidence/context.json'] = archive_bytes(context)
+            contents['informe.md'] = historical_appendix(contents['informe.md'], record, manifest)
+            return original_retain(run, manifest, marker, contents)
+
+        with patch.object(retention, '_retain_data', side_effect=old_retention):
+            fixture.retain(case)
+        before_report = (run / 'informe.md').read_bytes()
+        lifecycle.record_event(run, case['annotation'])
+        resources.cleanup_workspace(argparse.Namespace(
+            manifest=str(case['session'] / 'manifest.json'), run_dir=str(run)))
+        manifest = fixture.read(run / 'cierre.json')
+        record = fixture.read(run / 'review.json')
+        record['resources'].update(cleanup='complete', residuals=[])
+        expected = historical_appendix(render(record).encode('utf-8'), record, manifest)
+        marker = b'### Modelos por participante'
+        self.assertNotEqual(before_report.split(marker)[1], expected.split(marker)[1])
+
+        def stop_before_report(path, data, **kwargs):
+            if path == run / 'informe.md':
+                raise OSError('interrupted before close report')
+            return original_write(path, data, **kwargs)
+
+        with patch.object(lifecycle, 'render_review', return_value=expected.decode('utf-8')), \
+                patch.object(retention, 'atomic_write', side_effect=stop_before_report):
+            with self.assertRaisesRegex(OSError, 'interrupted before close report'):
+                lifecycle.close(run, cleanup='complete')
+        planned = fixture.read(run / 'cierre.json')['planned_hashes']
+        self.assertEqual(planned['informe.md'], sha256(expected))
+        self.assertEqual((run / 'informe.md').read_bytes(), before_report)
+        closed = lifecycle.close(run, cleanup='complete')
+        self.assertEqual(closed['state'], 'complete')
+        for name, digest in planned.items():
+            self.assertEqual(sha256((run / name).read_bytes()), digest, name)
+        self.assertEqual((run / 'informe.md').read_bytes(), expected)
+        self.assertEqual(lifecycle.validate(run, require_complete=True)['state'], 'complete')
+
+
 class CompactArchiveReplayTests(unittest.TestCase):
     setUp = compact_fixtures.CompactPrepareTests.setUp
     prepare = compact_fixtures.CompactPrepareTests.prepare
@@ -155,17 +281,26 @@ class CompactArchiveReplayTests(unittest.TestCase):
         self.assertEqual(sha256((target / 'informe.md').read_bytes()), result['hashes']['informe.md'])
 
     def test_compact_cli_preserves_indexed_material_named_like_retired_ledger(self):
+        self.assert_compact_keeps_material(REFERENCE)
+
+    def test_compact_cli_resolves_pinned_alias_before_discarding_retired_ledger(self):
+        self.assert_compact_keeps_material(ALIAS)
+
+    def assert_compact_keeps_material(self, pinned_reference):
         material = archive_bytes({'requirements': ['keep this source']})
-        index = archive_bytes({'schema_version': 1, 'aliases': {}, 'inputs': [
-            {'reference': REFERENCE, 'purpose': 'requirements', 'sha256': sha256(material)}]})
-        inputs = dict(self.inputs, sources={INDEX: sha256(index), REFERENCE: sha256(material)},
-                      requirements_identity='sha256:' + sha256(material))
+        digest = sha256(material)
+        aliases = {} if pinned_reference == REFERENCE else {pinned_reference: {
+            'reference': REFERENCE, 'sha256': digest}}
+        index = archive_bytes({'schema_version': 1, 'aliases': aliases, 'inputs': [
+            {'reference': REFERENCE, 'purpose': 'requirements', 'sha256': digest}]})
+        inputs = dict(self.inputs, sources={INDEX: sha256(index), pinned_reference: digest},
+                      requirements_identity='sha256:' + digest)
         prepared = self.prepare(inputs=inputs)
         record, sources = self.record_and_sources(prepared)
         record['description'] = {'status': 'unverified', 'identity': None, 'details': 'No captured description'}
         context = json.loads(sources['evidence/context.json'])
         context.update(reference_index=INDEX, model_usage_reference=REFERENCE)
-        sources.update({INDEX: index, REFERENCE: material, 'evidence/context.json': archive_bytes(context)})
+        sources.update({REFERENCE: material, INDEX: index, 'evidence/context.json': archive_bytes(context)})
         catalog = {}
         for name, raw in sources.items():
             path = self.root / Path(name).name
