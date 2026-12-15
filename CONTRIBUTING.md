@@ -20,6 +20,10 @@ Adapta el detalle al cambio. Un ajuste documental puede describirse brevemente y
 
 Mantén la descripción centrada en el cambio: evita rutas absolutas locales, credenciales, logs privados, artifacts de otros proyectos y detalles internos del agente. Las referencias deben ayudar al reviewer sin duplicar el contenido enlazado.
 
+## Documentación de uso
+
+Describe el funcionamiento vigente en el README y las guías. Usa enlaces estables para instalación y descarga. Conserva los cambios por versión en el changelog y las notas de publicación. Enlaza los contratos históricos cuando los necesite quien lee datos antiguos o actualiza una integración.
+
 ## Changelog
 
 Organiza [CHANGELOG.md](CHANGELOG.md) por **release → categoría → scope funcional**: encabezado H2 para la versión, H3 para la categoría, H4 para el scope y una lista de cambios debajo. Conserva las versiones en orden descendente. Una versión pendiente usa `unreleased`; al publicarla, registra la fecha verificada de GitHub en `America/Mexico_City`. Mantén «Sin publicación registrada» cuando no exista una release histórica; no deduzcas su fecha del commit.

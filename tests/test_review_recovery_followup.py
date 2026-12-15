@@ -421,6 +421,9 @@ a.restart(source, **request)
         })
         substitutions = {'/absolute/skill': skill, '/absolute/project': self.repo,
                          '/absolute/owned/session': session, '/absolute/archive': self.output}
+        skill_version = re.search(r'^  version: "([^"]+)"$',
+                                  (skill / 'SKILL.md').read_text(encoding='utf-8'), re.M).group(1)
+
         def execute(name):
             command = blocks[name]
             self.assertNotIn('\\\\\n', command, 'Documented command uses a literal backslash instead of continuation')
@@ -434,7 +437,7 @@ a.restart(source, **request)
                     if token == prefix or token.startswith(prefix + '/'):
                         token = str(path) + token[len(prefix):]
                         break
-                args.append(token)
+                args.append(skill_version if token == '$CCR_SKILL_VERSION' else token)
             result = subprocess.run(args, capture_output=True, text=True, encoding='utf-8')
             self.assertEqual(result.returncode, 0, name + ': ' + result.stderr)
             return json.loads(result.stdout)

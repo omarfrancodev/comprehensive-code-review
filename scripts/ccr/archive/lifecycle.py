@@ -27,7 +27,7 @@ from ccr.archive.integrity import (
     verify_files as _verify_files,
 )
 from ccr.archive.intent_contracts import _validate_cleanup_metadata, normalize_transfer_history
-from ccr.archive.legacy_report import replay_planned_report
+from ccr.archive.legacy_report import replay_full_report
 from ccr.archive.reader import MARKER, load_run as _load_run, select_output_root, _validate_layout
 from ccr.archive.roots import select_writable_root
 from ccr.archive.restart_observations import resource_availability as _resource_availability
@@ -890,7 +890,8 @@ def _close_recovery_contents(run, manifest):
         old_sources = {reference: old_disclosure}
         contents.update(rebind_disclosure_for_cleanup(previous, value, context,
             lambda name: selected_source_bytes(run, manifest, old_sources, name)))
-    contents['informe.md'] = replay_planned_report(run, manifest, render_review(value).encode('utf-8'))
+    contents['informe.md'] = replay_full_report(
+        run, manifest, contents, value, render_review(value).encode('utf-8'))
     if 'handoff.md' in manifest['hashes']:
         contents['handoff.md'] = render_handoff(value, manifest.get('handoff_context')).encode('utf-8')
     if {name: _digest(raw) for name, raw in contents.items()} != manifest.get('planned_hashes'):

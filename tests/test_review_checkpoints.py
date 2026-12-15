@@ -61,13 +61,14 @@ class CheckpointTests(unittest.TestCase):
         return value
 
     def prepare_promotable_checkpoint(self, *, external_source=None, captured_hash=None,
-                                      expected_gate_error=None):
+                                      captured_reference=None, expected_gate_error=None):
         run = self.prepare7()
         final = self.final_record(run)
         context_file = self.write('valid-context.json', context10(final))
         if external_source is not None:
             context = self.read(context_file)
-            context['review_inputs']['sources']['evidence/' + external_source.name] = captured_hash
+            reference = captured_reference or 'evidence/' + external_source.name
+            context['review_inputs']['sources'][reference] = captured_hash
             context_file = self.write('valid-context.json', context)
         artifacts.register(run, [], context_input=context_file)
         for raw in source_events(final):

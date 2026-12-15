@@ -8,7 +8,7 @@ import uuid
 
 from ccr.archive.coordination import _locked_run
 from ccr.archive.evidence import (
-    _capture_review_inputs, _input_object, discard_retired_model_fields, retired_model_reference,
+    _capture_review_inputs, _input_object, discard_retired_model_fields, retired_model_reference_for_files,
 )
 from ccr.archive.integrity import (
     CHECKPOINT_EVIDENCE_COUNT_LIMIT, CHECKPOINT_EVIDENCE_LIMIT,
@@ -67,7 +67,9 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
     transaction = manifest.get('checkpoint_transaction', {})
     planned_hashes = transaction.get('planned_hashes', {})
     captured_inputs = manifest.get('review_inputs')
-    retired_reference = retired_model_reference(context, captured_inputs)
+    evidence_inputs = tuple(evidence_inputs or ())
+    retired_reference = retired_model_reference_for_files(
+        run, manifest, context, evidence_inputs, max_bytes=max_evidence_bytes)
     if not planned_hashes or planned_hashes.get('pending/context.json') != _digest(_json_bytes(context)):
         discard_retired_model_fields(context)
     supplied_inputs = context.get('review_inputs')
@@ -91,7 +93,7 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
     evidence_count = 0
     seen = {'context.json'.casefold()}
     previous_names = {name.casefold(): name for name in manifest.get('pending_hashes', {})}
-    for raw in evidence_inputs or []:
+    for raw in evidence_inputs:
         source = safe_path(raw)
         if ('evidence/' + source.name == retired_reference
                 and 'pending/evidence/' + source.name not in planned_hashes):

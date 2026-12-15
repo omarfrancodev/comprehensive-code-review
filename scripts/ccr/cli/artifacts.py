@@ -9,7 +9,7 @@ import sys
 from ccr.archive.assessment import BaselineSourceSelectionError, verify_prior_archive
 from ccr.archive.checkpoints import CHECKPOINT_EVIDENCE_LIMIT, checkpoint
 from ccr.archive.evidence import (
-    _input_object, discard_retired_model_fields, retired_model_reference,
+    _input_object, discard_retired_model_fields, retired_model_reference_for_files,
     selected_source_bytes, select_preflight_sources,
 )
 from ccr.archive.inspection import inspect_run
@@ -41,11 +41,12 @@ def preflight_run(run_dir, context_input, *, phase, input_file=None, evidence_in
         _verify_files(run, manifest)
         context = _input_object(context_input, 'execution context', max_bytes=PENDING_CONTEXT_LIMIT)
         planned = manifest.get('planned_hashes', {})
-        retired_reference = retired_model_reference(context, manifest.get('review_inputs'))
+        evidence_inputs = tuple(evidence_inputs or ())
+        retired_reference = retired_model_reference_for_files(run, manifest, context, evidence_inputs)
         if not planned or planned.get('evidence/context.json') != hashlib.sha256(_json_bytes(context)).hexdigest():
             discard_retired_model_fields(context)
         sources = {'evidence/context.json': _json_bytes(context)}
-        for raw in evidence_inputs or []:
+        for raw in evidence_inputs:
             path = safe_path(raw)
             name = 'evidence/' + _evidence_name(path.name)
             if name == retired_reference and name not in planned:

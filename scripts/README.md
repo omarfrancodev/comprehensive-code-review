@@ -137,11 +137,7 @@ Cada fila indica el contrato principal que consume código vecino, el efecto que
 
 La copia de la skill debe conservar completo `scripts/`, incluidos `scripts/__main__.py` y todos los paquetes `scripts/ccr`. No se admiten imports desde `review_*.py`; la ruptura y equivalencias están en [la guía de migración](../docs/script-migration.md). Los contratos CLI registrados, la copia instalada en una ruta con espacios y el grafo se verifican en `tests/test_script_cli.py`, `tests/test_script_layout.py` y `tests/test_script_dependencies.py`.
 
-## Contratos de trazabilidad publicados en 3.3.0
-
-`contracts/checks.py` valida purpose no vacío/sin controles antes de captura; `execution/checks.py` conserva request → receipt 2; findings/receipts/preflight validan igualdad y final 11. `contracts/dimensions.py` valida 27 decisiones/agregados puros. `reporting/blocks.py` comparte origen/delta y listas de cobertura; projections exige contextos editoriales por digest/índice, comment prepara/verifica draft 2. Delivery clasifica purpose/details como PROSE e IDs como STRUCTURAL. Los productores de 3.3/3.4 usaban final 11; los contratos históricos y archivo 8/layout 2 conservan sus versiones.
-
-## Topología y exposición selectiva (3.5.0)
+## Evidencia de recursos y presentación de checks
 
 | Módulo | Responsabilidad y efecto | Contrato principal | Pruebas representativas |
 |---|---|---|---|
@@ -149,10 +145,9 @@ La copia de la skill debe conservar completo `scripts/`, incluidos `scripts/__ma
 | `scripts/ccr/execution/disclosure.py` | Leer únicamente fuentes seleccionadas y verificar catálogo/digests/identidad inicial; sin ejecutar checks. | `read_selected_disclosure`, `SelectedDisclosureSources`. | `test_review_disclosure_integration.py` |
 | `scripts/ccr/reporting/check_disclosure.py` | Proyectar una vista tipada común acreditada para todas las audiencias; puro. | `project_check_disclosure`, `disclosure_view`, `disclosure_lines`. | `test_review_check_disclosure.py`, `test_review_disclosure_integration.py` |
 
-Final 12 hereda la forma de 11 y cambia topología/agregado solo para 12. `contracts/execution.py` clasifica filas históricas/finales con fuentes y conserva el despacho original; 10/11 mantienen sus reglas. La captura de workspace fija el mapa inicial de recursos; checks conserva argv y prueba de bytes junto al recibo de comandos 2. Setup produce candidatos de disclosure; registro/retención contrastan fuentes e identidades. La proyección nueva usa draft 3 y delivery receipt 2. Los contratos históricos publicados y archive 8/layout 2 mantienen sus versiones.
+La captura fija el catálogo inicial de recursos y conserva la prueba de los bytes junto al recibo. Retención verifica fuentes e identidades. El [contrato de presentación de checks](../references/archive/check-disclosure.md) indica qué puede proyectar cada audiencia.
 
-
-### Proyección editorial de publicación
+## Proyección editorial de publicación
 
 | Módulo | Responsabilidad | Interfaces | Pruebas |
 |---|---|---|---|

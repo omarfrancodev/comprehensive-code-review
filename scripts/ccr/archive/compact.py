@@ -12,7 +12,7 @@ import sys
 
 from ccr.archive import layout
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
-from ccr.archive.evidence import discard_retired_model_fields, retired_model_reference
+from ccr.archive.evidence import REFERENCE_INDEX, RETIRED_MODEL_REFERENCE, discard_retired_model_fields, retired_model_reference
 from ccr.archive.legacy_report import empty_legacy_report, replay_planned_report, without_retired_model_summary
 from ccr.archive.reader import _repository_group
 from ccr.archive.roots import (
@@ -524,10 +524,11 @@ def _read_source_catalog(catalog, pinned, reserved):
         raise ValueError('compact sources catalog must be a bounded path map')
     selected = {}
     remaining = EVIDENCE_BYTES_LIMIT
-    retired_reference = None
-    context_reference = 'evidence/context.json'
-    for reference in sorted(catalog, key=lambda name: name != context_reference):
-        if reference == retired_reference and reference not in reserved:
+    context = {}
+    bootstrap = ('evidence/context.json', REFERENCE_INDEX)
+    for reference in sorted(catalog, key=lambda name: name not in bootstrap):
+        if (reference == RETIRED_MODEL_REFERENCE and reference not in reserved
+                and retired_model_reference(context, pinned, read_index=selected.get) == reference):
             continue
         path = safe_path(catalog[reference])
         info = path.stat()
@@ -536,10 +537,10 @@ def _read_source_catalog(catalog, pinned, reserved):
         data = read_bounded(path, remaining)
         selected[reference] = data
         remaining -= len(data)
-        if reference == context_reference:
-            context = _decode_json(data)
-            if isinstance(context, dict):
-                retired_reference = retired_model_reference(context, pinned)
+        if reference == 'evidence/context.json':
+            candidate = _decode_json(data)
+            if isinstance(candidate, dict):
+                context = candidate
     return selected
 
 
@@ -600,7 +601,7 @@ def _create_compact_locked(prepared, record, report, current_inputs, sources, so
     if not exact_sources and 'evidence/context.json' in selected:
         context = _decode_json(selected['evidence/context.json'])
         if isinstance(context, dict):
-            selected.pop(retired_model_reference(context, request['review_inputs']), None)
+            selected.pop(retired_model_reference(context, request['review_inputs'], read_index=selected.get), None)
     verify_assessment_sources(record, selected.__getitem__, captured_inputs=request['review_inputs'])
     index = _validate_compact_sources(record, request, selected, retaining=not exact_sources)
     for reference, expected in request['review_inputs']['sources'].items():
