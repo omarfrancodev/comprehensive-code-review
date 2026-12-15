@@ -21,11 +21,15 @@ REFERENCE_INDEX = 'evidence/reference-index.json'
 
 
 def retired_model_reference(context, captured_inputs, *, read_index=None):
-    """Recognize the obsolete ledger while preserving the pinned index selection."""
+    """Recognize the obsolete ledger while preserving captured and indexed evidence."""
     reference = RETIRED_MODEL_REFERENCE
-    pinned = (captured_inputs or {}).get('sources', {})
-    if context.get('model_usage_reference') != reference or reference in pinned:
+    if context.get('model_usage_reference') != reference:
         return None
+    pinned = (captured_inputs or {}).get('sources', {})
+    for pinned_reference in pinned:
+        path, _ = parse_reference(pinned_reference, field='captured source', allow_alias_key=True)
+        if path == reference:
+            return None  # Capture binds the whole file, including when it selects a fragment.
     if read_index is not None and context.get('reference_index') == REFERENCE_INDEX and REFERENCE_INDEX in pinned:
         raw = read_index(REFERENCE_INDEX)
         if isinstance(raw, bytes) and _digest(raw) == pinned[REFERENCE_INDEX]:

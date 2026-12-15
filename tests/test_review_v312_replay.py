@@ -1,6 +1,6 @@
 """Exercise byte-exact replay of old archives and selection of same-named material."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
@@ -22,6 +22,7 @@ from ccr.shared.encoding import archive_bytes
 
 
 REFERENCE = 'evidence/model-usage.json'
+FRAGMENT = REFERENCE + '#observation'
 INDEX = 'evidence/reference-index.json'
 ALIAS = 'evidence/project/model-usage.json'
 # Frozen from CCR 3.11.0 with observed participants and no captured model.
@@ -117,6 +118,39 @@ class FullArchiveReplayTests(unittest.TestCase):
         self.assertNotIn('model', case.read(run / 'measurements.json')['runs'][0])
         self.assertNotIn(b'Modelos por participante', (run / 'informe.md').read_bytes())
 
+
+    def test_full_preserves_source_pinned_by_fragment_without_an_index(self):
+        case = self.fixture
+        external = case.write('model-usage.json', {'observation': 'selected project evidence'})
+        material = external.read_bytes()
+        run, context_path, packets = case.prepare_promotable_checkpoint(
+            external_source=external, captured_hash=sha256(material), captured_reference=FRAGMENT)
+        context = case.read(context_path)
+        self.assertNotIn('reference_index', context)
+        self.assertEqual(context['review_inputs']['sources'], {FRAGMENT: sha256(material)})
+        context['model_usage_reference'] = REFERENCE
+        context_path = case.write('fragment-context.json', context)
+        final = run / 'pending/review.json'
+        result, status = preflight_run(run, context_path, phase='retain', input_file=final,
+                                       evidence_inputs=packets)
+        self.assertEqual(status, 0, result)
+        saved = checkpoint(run, context_input=context_path, input_record=final,
+                           evidence_inputs=packets, phase='report')
+        self.assertEqual(saved['gate_errors'], [])
+        self.assertEqual((run / 'pending' / REFERENCE).read_bytes(), material)
+
+        snapshot = case.snapshot(run)
+        external.write_bytes(archive_bytes({'observation': 'altered bytes'}))
+        options = dict(context_input=context_path, evidence_inputs=packets)
+        with self.assertRaisesRegex(ValueError, 'differs from its captured SHA-256'):
+            retention.retain(run, **options)
+        self.assertEqual(case.snapshot(run), snapshot)
+
+        external.write_bytes(material)
+        retained = retention.retain(run, **options)
+        self.assertEqual(retained['hashes'][REFERENCE], sha256(material))
+        self.assertEqual((run / REFERENCE).read_bytes(), material)
+        self.assertNotIn('model_usage_reference', case.read(run / 'evidence/context.json'))
 
     def test_full_replays_written_legacy_report_over_eight_mib(self):
         case = self.fixture
@@ -287,6 +321,44 @@ class CompactArchiveReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'durable intent'):
             compact.create_compact(prepared, record, current_inputs=self.inputs, sources=sources)
         self.assertEqual(sha256((target / 'informe.md').read_bytes()), result['hashes']['informe.md'])
+
+    def test_compact_cli_preserves_source_pinned_by_fragment_without_an_index(self):
+        material = archive_bytes({'observation': 'selected project evidence'})
+        inputs = dict(self.inputs, sources={FRAGMENT: sha256(material)})
+        prepared = self.prepare(inputs=inputs)
+        record, sources = self.record_and_sources(prepared)
+        context = json.loads(sources['evidence/context.json'])
+        context['model_usage_reference'] = REFERENCE
+        self.assertNotIn('reference_index', context)
+        sources.update({REFERENCE: material, 'evidence/context.json': archive_bytes(context)})
+        catalog = {}
+        for reference, data in sources.items():
+            path = self.root / Path(reference).name
+            path.write_bytes(data)
+            catalog[reference] = str(path)
+        args = ['retain-compact']
+        for key, value in [('prepared-input', prepared), ('input', record), ('current-inputs', inputs),
+                           ('sources-input', catalog)]:
+            path = self.root / (key + '.json')
+            path.write_bytes(archive_bytes(value))
+            args.extend(['--' + key, str(path)])
+
+        run = Path(prepared['run_dir'])
+        source_path = Path(catalog[REFERENCE])
+        source_path.write_bytes(archive_bytes({'observation': 'altered bytes'}))
+        with redirect_stderr(StringIO()) as captured:
+            self.assertEqual(main(args), 1)
+        self.assertIn('pinned compact source is missing or differs', captured.getvalue())
+        self.assertFalse(run.exists())
+        self.assertFalse((Path(prepared['staging_dir']) / 'payload-intent.json').exists())
+
+        source_path.write_bytes(material)
+        with redirect_stdout(StringIO()) as captured:
+            self.assertEqual(main(args), 0)
+        receipt = json.loads(captured.getvalue())
+        self.assertEqual(receipt['hashes'][REFERENCE], sha256(material))
+        self.assertEqual(compact.read_compact(run)['sources'][REFERENCE], material)
+        self.assertNotIn('model_usage_reference', json.loads((run / 'evidence/context.json').read_bytes()))
 
     def test_compact_cli_preserves_indexed_material_named_like_retired_ledger(self):
         self.assert_compact_keeps_material(REFERENCE)
