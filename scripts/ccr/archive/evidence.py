@@ -7,7 +7,6 @@ from pathlib import Path
 import stat
 
 from ccr.archive.integrity import CHECKPOINT_EVIDENCE_LIMIT, _evidence_name, _retained_name
-from ccr.contracts.material_inputs import captured_material_matches
 from ccr.contracts.references import parse_reference
 from ccr.contracts.reference_index import reference_source_paths, REFERENCE_SOURCE_BYTES_LIMIT
 from ccr.contracts.receipts import is_receipt_reference
@@ -22,7 +21,7 @@ REFERENCE_INDEX = 'evidence/reference-index.json'
 
 
 def retired_model_reference(context, captured_inputs, *, read_index=None):
-    """Recognize the declared obsolete ledger without dropping pinned material."""
+    """Recognize the obsolete ledger while preserving the pinned index selection."""
     reference = RETIRED_MODEL_REFERENCE
     pinned = (captured_inputs or {}).get('sources', {})
     if context.get('model_usage_reference') != reference or reference in pinned:
@@ -31,14 +30,11 @@ def retired_model_reference(context, captured_inputs, *, read_index=None):
         raw = read_index(REFERENCE_INDEX)
         if isinstance(raw, bytes) and _digest(raw) == pinned[REFERENCE_INDEX]:
             try:
-                index = decode_json(raw)
-                reference_source_paths(index)
+                selected = reference_source_paths(decode_json(raw))
             except (TypeError, ValueError):
                 return reference  # The ordinary input gates diagnose an invalid index.
-            if any(row['reference'] == reference and
-                   captured_material_matches(pinned, reference, row['sha256'], index['aliases'])
-                   for row in index['inputs']):
-                return None
+            if reference in selected:
+                return None  # The ordinary input gates verify the selected bytes.
     return reference
 
 

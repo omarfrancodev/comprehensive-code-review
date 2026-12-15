@@ -163,13 +163,21 @@ class FullArchiveAliasAndCloseTests(unittest.TestCase):
         self.fixture.setUp()
 
     def test_alias_pinned_material_survives_full_preflight_checkpoint_and_retain(self):
+        self.assert_full_keeps_alias()
+
+    def test_alias_only_target_survives_full_preflight_checkpoint_and_retain(self):
+        self.assert_full_keeps_alias(alias_only=True)
+
+    def assert_full_keeps_alias(self, *, alias_only=False):
         fixture = self.fixture
-        case = fixture.make_guided_run(complete_capture=True, notes_name='model-usage.json', notes_alias=ALIAS)
+        case = fixture.make_guided_run(complete_capture=True, notes_name='model-usage.json',
+                                       notes_alias=ALIAS, notes_alias_only=alias_only)
         run = case['run']
         context = fixture.read(case['context'])
         context['model_usage_reference'] = REFERENCE
         context_file = fixture.write('declared-context.json', context)
-        self.assertIn(ALIAS, context['review_inputs']['sources'])
+        self.assertEqual(ALIAS in context['review_inputs']['sources'], not alias_only)
+        self.assertEqual(REFERENCE in {row['reference'] for row in case['index']['inputs']}, not alias_only)
         self.assertNotIn(REFERENCE, context['review_inputs']['sources'])
         inputs = sorted(case['evidence_inputs'], key=lambda path: path.name != 'model-usage.json')
         result, status = preflight_run(run, context_file, phase='retain',
@@ -286,15 +294,20 @@ class CompactArchiveReplayTests(unittest.TestCase):
     def test_compact_cli_resolves_pinned_alias_before_discarding_retired_ledger(self):
         self.assert_compact_keeps_material(ALIAS)
 
-    def assert_compact_keeps_material(self, pinned_reference):
+    def test_compact_cli_keeps_an_alias_only_target_and_verifies_its_digest(self):
+        self.assert_compact_keeps_material(ALIAS, alias_only=True)
+
+    def assert_compact_keeps_material(self, pinned_reference, *, alias_only=False):
         material = archive_bytes({'requirements': ['keep this source']})
         digest = sha256(material)
         aliases = {} if pinned_reference == REFERENCE else {pinned_reference: {
             'reference': REFERENCE, 'sha256': digest}}
-        index = archive_bytes({'schema_version': 1, 'aliases': aliases, 'inputs': [
-            {'reference': REFERENCE, 'purpose': 'requirements', 'sha256': digest}]})
-        inputs = dict(self.inputs, sources={INDEX: sha256(index), pinned_reference: digest},
-                      requirements_identity='sha256:' + digest)
+        material_inputs = [] if alias_only else [{'reference': REFERENCE, 'purpose': 'requirements', 'sha256': digest}]
+        index = archive_bytes({'schema_version': 1, 'aliases': aliases, 'inputs': material_inputs})
+        inputs = dict(self.inputs, sources={INDEX: sha256(index)})
+        if not alias_only:
+            inputs['sources'][pinned_reference] = digest
+            inputs['requirements_identity'] = 'sha256:' + digest
         prepared = self.prepare(inputs=inputs)
         record, sources = self.record_and_sources(prepared)
         record['description'] = {'status': 'unverified', 'identity': None, 'details': 'No captured description'}
@@ -317,5 +330,17 @@ class CompactArchiveReplayTests(unittest.TestCase):
         target = Path(json.loads(stdout.getvalue())['run_dir'])
         self.assertEqual(target, Path(prepared['run_dir']))
         self.assertEqual(compact.read_compact(target)['sources'][REFERENCE], material)
+        if alias_only:
+            # A fresh reservation exercises alias verification before publication.
+            prepared_bad = self.prepare(inputs=inputs, operation_id='changed-alias-target')
+            bad_record, bad_sources = self.record_and_sources(prepared_bad)
+            bad_record['description'] = record['description']
+            bad_context = json.loads(bad_sources['evidence/context.json'])
+            bad_context.update(reference_index=INDEX, model_usage_reference=REFERENCE)
+            bad_sources.update({INDEX: index, REFERENCE: b'changed',
+                                'evidence/context.json': archive_bytes(bad_context)})
+            with self.assertRaisesRegex(ValueError, 'alias bytes differ from the recorded original digest'):
+                compact.create_compact(prepared_bad, bad_record, current_inputs=inputs, sources=bad_sources)
+            self.assertFalse(Path(prepared_bad['run_dir']).exists())
         self.assertNotIn('model_usage_reference', json.loads((target / 'evidence/context.json').read_bytes()))
         self.assertNotIn(b'Modelos por participante', (target / 'informe.md').read_bytes())

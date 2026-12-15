@@ -81,7 +81,7 @@ class ClosureConsistencyTests(unittest.TestCase):
                         dispatch_source: str | None = None, late_assignment: str = 'D1',
                         profile: str = 'focused', early_verifier: bool = False,
                         explicit_identities: bool = False, notes_name='notes.json',
-                        notes_alias=None) -> dict:
+                        notes_alias=None, notes_alias_only=False) -> dict:
         dispatch_source = dispatch_source or 'evidence/dispatch.json#' + late_assignment
         description, notes = b'MR description captured for the fixture', b'External review notes'
         (self.root / 'description.md').write_bytes(description)
@@ -92,9 +92,9 @@ class ClosureConsistencyTests(unittest.TestCase):
             'evidence/worker/summary.json': {
                 'reference': 'evidence/summary.json', 'sha256': digest(alias_output)}}, 'inputs': [
             {'reference': 'evidence/description.md', 'purpose': 'description',
-             'sha256': digest(description)},
-            {'reference': notes_reference, 'purpose': 'notes',
-             'sha256': digest(notes)}]}
+             'sha256': digest(description)}]}
+        if not notes_alias_only:
+            index['inputs'].append({'reference': notes_reference, 'purpose': 'notes', 'sha256': digest(notes)})
         if notes_alias:
             index['aliases'][notes_alias] = {'reference': notes_reference, 'sha256': digest(notes)}
         if material_alias:
@@ -115,8 +115,9 @@ class ClosureConsistencyTests(unittest.TestCase):
         (self.root / 'summary.json').write_bytes(alias_output)
         captured = {'evidence/reference-index.json': digest(index_bytes)}
         if complete_capture:
-            captured.update({'evidence/description.md': digest(description),
-                             notes_alias or notes_reference: digest(notes)})
+            captured['evidence/description.md'] = digest(description)
+            if not notes_alias_only:
+                captured[notes_alias or notes_reference] = digest(notes)
         scope = record10(profile)['scope']
         scope_path = self.write('scope.json', scope)
         output_root = self.root / 'archive'

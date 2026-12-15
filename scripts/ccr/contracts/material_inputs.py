@@ -8,9 +8,8 @@ from ccr.contracts.reference_index import (
 from ccr.contracts.references import parse_reference
 
 
-def captured_material_matches(captured_sources: dict, reference: str,
+def _captured_material_matches(captured_sources: dict, reference: str,
                               expected: str, aliases: dict) -> bool:
-    """Match a material digest pinned by its canonical path or a valid alias."""
     if not isinstance(reference, str) or not isinstance(expected, str):
         return False
     if captured_sources.get(reference) == expected:
@@ -50,7 +49,7 @@ def validate_captured_material_sources(captured_inputs: dict, index: dict,
             continue
         reference, expected = row.get('reference'), row.get('sha256')
         if (isinstance(reference, str) and _is_sha256(expected)
-                and not captured_material_matches(captured_sources, reference, expected, aliases)):
+                and not _captured_material_matches(captured_sources, reference, expected, aliases)):
             issues.append(_issue('input_changed', f'review_inputs.sources[{reference}]', reference,
                                  'material source is not part of the initially captured review inputs',
                                  expected))
@@ -138,7 +137,7 @@ def validate_material_inputs(record: dict, context: dict, index: dict,
             entry = candidates[0]
             reference = entry.get('reference')
             expected = entry.get('sha256')
-            if not captured_material_matches(captured_sources, reference, expected, aliases):
+            if not _captured_material_matches(captured_sources, reference, expected, aliases):
                 add('input_changed', 'description', reference,
                     'description source is not part of the initially captured review inputs', expected)
             actual_identity = identity_digest(description.get('identity'))
@@ -155,7 +154,7 @@ def validate_material_inputs(record: dict, context: dict, index: dict,
                 'a purpose=requirements input or a disclosed limitation')
         elif len(requirements) == 1:
             ref = requirements[0].get('reference')
-            if not captured_material_matches(captured_sources, ref, requirements[0].get('sha256'), aliases):
+            if not _captured_material_matches(captured_sources, ref, requirements[0].get('sha256'), aliases):
                 add('input_changed', 'requirements', ref,
                     'requirements source differs from the initially captured inputs',
                     str(requirements[0].get('sha256')))
