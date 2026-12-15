@@ -27,6 +27,7 @@ from ccr.archive.integrity import (
     verify_files as _verify_files,
 )
 from ccr.archive.intent_contracts import _validate_cleanup_metadata, normalize_transfer_history
+from ccr.archive.legacy_report import replay_full_report
 from ccr.archive.reader import MARKER, load_run as _load_run, select_output_root, _validate_layout
 from ccr.archive.roots import select_writable_root
 from ccr.archive.restart_observations import resource_availability as _resource_availability
@@ -36,7 +37,7 @@ from ccr.archive.restart_state import (
 )
 from ccr.archive.retention import (
     _executors, _execution_gate, _present_resources, _retain_data,
-    _temporary_manifests, _temporary_paths, _validate_model_usage_context,
+    _temporary_manifests, _temporary_paths,
 )
 from ccr.archive.transactions import (
     _append_trace, _append_trace_events, _archive_write, _milestone,
@@ -60,7 +61,6 @@ from ccr.contracts import review as review_contract
 from ccr.contracts.references import parse_reference as _parse_reference, resolve_reference
 from ccr.contracts.reference_index import canonical_reference, validate_selection_reference
 from ccr.contracts.reference_types import INITIAL_PROFILE_HISTORY_REFERENCE
-from ccr.contracts import model_usage as review_model_usage
 from ccr.maintenance import metrics as review_metrics
 from ccr.reporting.render import render as render_review, render_handoff
 from ccr.archive import restart_contract as review_restart
@@ -846,7 +846,7 @@ def validate(run_dir, require_retained=False, record_checkpoint=False, *, requir
 def _close_recovery_contents(run, manifest):
     """Reconstruct only the exact owned old/planned cleanup transaction."""
     from ccr.archive.evidence import selected_source_bytes
-    from ccr.archive.retention import rebind_disclosure_for_cleanup, retained_model_context
+    from ccr.archive.retention import rebind_disclosure_for_cleanup
     from ccr.archive.intent_contracts import close_previous_disclosure_bytes
 
     context = json.loads(selected_source_bytes(run, manifest, {}, 'evidence/context.json'))
@@ -890,8 +890,8 @@ def _close_recovery_contents(run, manifest):
         old_sources = {reference: old_disclosure}
         contents.update(rebind_disclosure_for_cleanup(previous, value, context,
             lambda name: selected_source_bytes(run, manifest, old_sources, name)))
-    contents['informe.md'] = render_review(value, model_usage_context=retained_model_context(
-        run, manifest, contents, record=value)).encode('utf-8')
+    contents['informe.md'] = replay_full_report(
+        run, manifest, contents, value, render_review(value).encode('utf-8'))
     if 'handoff.md' in manifest['hashes']:
         contents['handoff.md'] = render_handoff(value, manifest.get('handoff_context')).encode('utf-8')
     if {name: _digest(raw) for name, raw in contents.items()} != manifest.get('planned_hashes'):
@@ -1109,8 +1109,7 @@ def close(run_dir, cleanup_file=None, *, cleanup=None, residuals=None, released_
     errors = review_contract.validate(value)
     if errors:
         raise ValueError('; '.join(errors))
-    from ccr.archive.retention import retained_model_context
-    report = render_review(value, model_usage_context=retained_model_context(run, manifest, record=value)).encode('utf-8')
+    report = render_review(value).encode('utf-8')
     contents = None
     previous_disclosure = None
     if value != read_json(run / 'review.json'):

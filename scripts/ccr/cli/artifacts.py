@@ -8,7 +8,10 @@ import stat
 import sys
 from ccr.archive.assessment import BaselineSourceSelectionError, verify_prior_archive
 from ccr.archive.checkpoints import CHECKPOINT_EVIDENCE_LIMIT, checkpoint
-from ccr.archive.evidence import _input_object, selected_source_bytes, select_preflight_sources
+from ccr.archive.evidence import (
+    _input_object, discard_retired_model_fields, retired_model_reference_for_files,
+    selected_source_bytes, select_preflight_sources,
+)
 from ccr.archive.inspection import inspect_run
 from ccr.archive.integrity import (CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT,
                                    _evidence_name, verify_files as _verify_files)
@@ -23,7 +26,7 @@ from ccr.archive.retention import _present_resources, retain
 from ccr.archive.restart import (_RestartCancellationUnavailable, abandon_restart,
                                   record_restart_refusal, recover, restart)
 from ccr.shared.encoding import archive_bytes as _json_bytes, receipt_bytes
-from ccr.shared.json_io import read_bounded, read_json
+from ccr.shared.json_io import read_json
 from ccr.shared.paths import safe_path
 from ccr.execution.workspace_manifest import ReviewError as WorkspaceError
 from ccr.execution import claims as resource_claims
@@ -37,12 +40,19 @@ def preflight_run(run_dir, context_input, *, phase, input_file=None, evidence_in
         run, manifest, _ = _load_run(run_dir)
         _verify_files(run, manifest)
         context = _input_object(context_input, 'execution context', max_bytes=PENDING_CONTEXT_LIMIT)
+        planned = manifest.get('planned_hashes', {})
+        evidence_inputs = tuple(evidence_inputs or ())
+        retired_reference = retired_model_reference_for_files(run, manifest, context, evidence_inputs)
+        if not planned or planned.get('evidence/context.json') != hashlib.sha256(_json_bytes(context)).hexdigest():
+            discard_retired_model_fields(context)
         sources = {'evidence/context.json': _json_bytes(context)}
-        for raw in evidence_inputs or []:
+        for raw in evidence_inputs:
             path = safe_path(raw)
+            name = 'evidence/' + _evidence_name(path.name)
+            if name == retired_reference and name not in planned:
+                continue
             if not stat.S_ISREG(path.stat().st_mode):
                 raise ValueError('selected preflight evidence must be a regular file')
-            name = 'evidence/' + _evidence_name(path.name)
             if name in sources:
                 raise ValueError('duplicate selected preflight evidence name: ' + name)
             sources[name] = path.read_bytes()
@@ -431,21 +441,9 @@ def main(argv=None, *, prog=None):
         elif args.command == 'retain-compact':
             from ccr.archive.compact import create_compact
             catalog = read_json(args.sources_input, max_bytes=PENDING_CONTEXT_LIMIT)
-            if not isinstance(catalog, dict) or len(catalog) > 64:
-                raise ValueError('compact sources catalog must be a bounded path map')
-            selected = {}
-            total = 0
-            for reference, source in catalog.items():
-                path = safe_path(source)
-                info = path.stat()
-                total += info.st_size
-                if not stat.S_ISREG(info.st_mode) or total > CHECKPOINT_EVIDENCE_LIMIT:
-                    raise ValueError('compact selected sources must be bounded regular files')
-                selected[reference] = read_bounded(path, CHECKPOINT_EVIDENCE_LIMIT - total + info.st_size)
-                total += len(selected[reference]) - info.st_size
             record = read_json(args.input, max_bytes=CHECKPOINT_METADATA_LIMIT)
             result = create_compact(read_json(args.prepared_input), record,
-                                    current_inputs=read_json(args.current_inputs), sources=selected)
+                                    current_inputs=read_json(args.current_inputs), source_paths=catalog)
             if args.summary:
                 result = {key: result[key] for key in ('review_id', 'run_dir', 'mode')}
         elif args.command == 'prepare':

@@ -1,16 +1,13 @@
-"""Private model summaries from supplied or retained facts; never query a provider."""
+"""Frozen 3.11 report appendix for byte-exact recovery of reserved archive writes."""
 import copy
-import hashlib
 import json
 
-from ccr.contracts.model_usage import MAX_LEDGER_BYTES, validate_model_usage
 from ccr.contracts.dispatch import project_dispatches
 from ccr.contracts.check_disclosure import safe_text
 from ccr.reporting.markdown import table_cell
 
 
-def model_summary(context, ledger):
-    """Preserve every observation and expose missing capture for known participants."""
+def _summary(context, ledger):
     context = context or {}
     diagnostics = list(context.get('model_usage_diagnostics', []))
     capture_visible = bool(context.get('_show_missing_model_participants') or diagnostics)
@@ -18,11 +15,6 @@ def model_summary(context, ledger):
         return dict(recorded=False, harness_id=None, entries=[], diagnostics=diagnostics)
     if ledger is not None and not isinstance(ledger, dict):
         raise ValueError('selected model usage evidence must be an object')
-    issues = (validate_model_usage(ledger, review_id=context.get('review_id', ledger.get('review_id')),
-                                  harness_id=context.get('harness_id', ledger.get('harness_id')))
-              if ledger is not None else [])
-    if issues:
-        raise ValueError('selected model usage evidence is invalid: ' + issues[0]['message'])
     entries = copy.deepcopy(ledger['entries']) if ledger is not None else []
     def identity_class(actor):
         # A coordinator can perform an agent assignment; process/tool rows
@@ -43,32 +35,32 @@ def model_summary(context, ledger):
                 diagnostics=diagnostics)
 
 
-def model_usage_context(context, source, manifest, *, record=None, events=None):
-    """Bind selected original bytes to their retained review and harness identity."""
+def _observations(context, source, record, harness_id, events):
     context = copy.deepcopy(context or {})
     reference = context.get('model_usage_reference')
     capture_visible = bool(record and record.get('schema_version') in (12, 13)
                            or context.get('model_usage_diagnostics'))
     if reference is None and not capture_visible:
-        return dict(context=context, ledger=None, sha256=None)
+        return context, None
     if reference is not None and reference != 'evidence/model-usage.json':
         raise ValueError('model usage reference must identify evidence/model-usage.json')
-    raw = ledger = None
+    ledger = None
     if reference is not None:
         try:
             raw = source(reference)
-            if len(raw) > MAX_LEDGER_BYTES:
+            if len(raw) > 256 * 1024:
                 raise ValueError('selected model usage exceeds 256 KiB')
             ledger = json.loads(raw.decode('utf-8'))
-            if not isinstance(ledger, dict):
-                raise ValueError('selected model usage evidence must be an object')
+            if (not isinstance(ledger, dict) or ledger.get('review_id') != record.get('review_id')
+                    or ledger.get('harness_id') != harness_id or not isinstance(ledger.get('entries'), list)):
+                raise ValueError('legacy appendix evidence differs from its archive identity')
         except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
             raise ValueError('selected model usage evidence is unreadable: ' + str(exc)) from exc
     if capture_visible:
         # Presentation policy only; this does not assert that capture succeeded
         # or add a field to selected context/ledger bytes.
         context['_show_missing_model_participants'] = True
-    context.update(review_id='CR-' + manifest['run_id'], harness_id=manifest.get('harness_id'))
+    context['harness_id'] = harness_id
     participants = []
     for selection in context.get('profile_history', []):
         actor = selection.get('actor')
@@ -120,21 +112,16 @@ def model_usage_context(context, source, manifest, *, record=None, events=None):
                     participants.append(dict(actor=copy.deepcopy(actor), assignment_id=assignment['id'],
                                              phase=activity, activity=activity))
     context['observed_participants'] = participants
-    model_summary(context, ledger)
-    return dict(context=context, ledger=ledger, sha256=hashlib.sha256(raw).hexdigest() if raw is not None else None)
+    return context, ledger
 
 
-def model_lines(model_context, *, sanitize=None):
-    """Render a bounded table; local deliveries can sanitize all cells uniformly."""
-    if model_context is None:
-        summary = model_summary({}, None)
-    else:
-        summary = model_summary(model_context['context'], model_context['ledger'])
+def _lines(summary):
     lines = ['', '### Modelos por participante', '']
+
     def cell(value):
         value = str(value) if value is not None else 'no disponible'
         value = safe_text(value)
-        return table_cell(sanitize(value) if sanitize else value)
+        return table_cell(value)
     if not summary['recorded'] and not summary['entries']:
         return lines + ['Modelo no registrado.'] + ['- ' + cell(item) for item in summary['diagnostics'][:32]]
     if not summary['recorded']:
@@ -153,3 +140,9 @@ def model_lines(model_context, *, sanitize=None):
     for diagnostic in summary['diagnostics'][:32]:
         lines.append('- ' + cell(diagnostic))
     return lines
+
+
+def append_v311_report(report, context, source, record, harness_id, events):
+    """Rebuild a candidate solely from existing inputs; the caller checks its reserved digest."""
+    context, ledger = _observations(context, source, record, harness_id, events)
+    return report + ('\n'.join(_lines(_summary(context, ledger))) + '\n').encode('utf-8')

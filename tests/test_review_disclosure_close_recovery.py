@@ -21,7 +21,7 @@ workspace = workspace_api()
 
 
 class DisclosureCloseRecoveryTests(unittest.TestCase):
-    def retained_cleaned_run(self, optional_evidence=False, disclosure_format=None):
+    def retained_cleaned_run(self, handoff=False, disclosure_format=None):
         helper = topology_tests.TopologyIntegrationTests()
         case = helper.archive()
         self.addCleanup(case.doCleanups)
@@ -30,7 +30,7 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
         run = case.prepare(temporary_paths=[str(session)])
         real_retain = topology_tests.artifacts.retain
         selected_disclosure = []
-        def retain_with_optional_evidence(*args, **kwargs):
+        def retain_with_handoff(*args, **kwargs):
             if disclosure_format is not None:
                 path = next(path for path in kwargs['evidence_inputs']
                             if Path(path).name == 'check-disclosure.json')
@@ -46,19 +46,10 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
                     raw = (' \n' + json.dumps(value, ensure_ascii=False, indent=3) + '\n\t').encode('utf-8')
                 Path(path).write_bytes(raw)
                 selected_disclosure.append(raw)
-            if optional_evidence:
-                from ccr.workflow.builders import build_model_usage_update
-                manifest = case.read(run / 'cierre.json')
-                context = case.read(kwargs['context_input'])
-                context, ledger = build_model_usage_update(context, None, {'model': 'test-model'},
-                    actor={'kind': 'coordinator', 'name': 'coordinator', 'provider_id': None},
-                    phase='coordination', activity='coordination', review_id='CR-' + manifest['run_id'],
-                    harness_id=manifest['harness_id'])
-                kwargs['context_input'] = case.write('with-model-context.json', context)
-                kwargs['evidence_inputs'].append(case.write('model-usage.json', ledger))
+            if handoff:
                 kwargs['handoff'] = True
             return real_retain(*args, **kwargs)
-        with patch.object(topology_tests.artifacts, 'retain', side_effect=retain_with_optional_evidence):
+        with patch.object(topology_tests.artifacts, 'retain', side_effect=retain_with_handoff):
             value = record12('focused', 'automatic', discovery=1)
             if disclosure_format is not None:
                 value['resources'].update(cleanup='pending', residuals=[str(session)])
@@ -108,8 +99,21 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
         self.assertEqual((code, completed['status']), (0, 'complete'))
         self.assertEqual(lifecycle.validate(run, require_complete=True)['state'], 'complete')
 
-    def test_close_recovers_with_selected_model_sidecar_and_handoff(self):
-        self.assert_recovers('before', optional_evidence=True)
+    def test_close_recovers_with_handoff(self):
+        self.assert_recovers('before', handoff=True)
+
+    def test_preexisting_close_replays_its_exact_legacy_report(self):
+        case, run, _ = self.retained_cleaned_run()
+        render = lifecycle.render_review
+        appendix = '\n### Modelos por participante\n\nModelo no registrado.\n'
+        with patch.object(lifecycle, 'render_review', side_effect=lambda record: render(record) + appendix):
+            self.interrupt(case, run, 'before')
+        planned = case.read(run / 'cierre.json')['planned_hashes']['informe.md']
+
+        self.assertEqual(lifecycle.close(run, cleanup='complete')['state'], 'complete')
+        report = (run / 'informe.md').read_bytes()
+        self.assertEqual(hashlib.sha256(report).hexdigest(), planned)
+        self.assertTrue(lifecycle.validate(run, require_complete=True)['retained'])
 
     def test_retry_rejects_missing_unplanned_retained_evidence_without_writes(self):
         case, run, _ = self.retained_cleaned_run()
@@ -142,7 +146,7 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
             self.assertEqual(case.snapshot(run), before)
 
     def test_retry_rebuilds_missing_planned_report_disclosure_and_handoff(self):
-        case, run, _ = self.retained_cleaned_run(optional_evidence=True)
+        case, run, _ = self.retained_cleaned_run(handoff=True)
         self.interrupt(case, run, 'after')
         manifest = case.read(run / 'cierre.json')
         missing = {'informe.md', 'evidence/check-disclosure.json', 'handoff.md'}
@@ -177,9 +181,8 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
         self.assertEqual(case.snapshot(run), before)
         self.assertTrue(lifecycle.validate(run, require_retained=True)['retained'])
 
-    def assert_recovers(self, boundary, optional_evidence=False, disclosure_format=None):
-        case, run, previous = self.retained_cleaned_run(optional_evidence, disclosure_format)
-        model_bytes = (run / 'evidence/model-usage.json').read_bytes() if optional_evidence else None
+    def assert_recovers(self, boundary, handoff=False, disclosure_format=None):
+        case, run, previous = self.retained_cleaned_run(handoff, disclosure_format)
         old_disclosure = case.read(run / 'evidence/check-disclosure.json')
         self.interrupt(case, run, boundary)
         interrupted = case.snapshot(run)
@@ -201,8 +204,7 @@ class DisclosureCloseRecoveryTests(unittest.TestCase):
         new_disclosure = case.read(run / 'evidence/check-disclosure.json')
         self.assertEqual(new_disclosure['checks'], old_disclosure['checks'])
         self.assertNotEqual(new_disclosure['source_sha256'], old_disclosure['source_sha256'])
-        if optional_evidence:
-            self.assertEqual((run / 'evidence/model-usage.json').read_bytes(), model_bytes)
+        if handoff:
             self.assertTrue((run / 'handoff.md').is_file())
         complete = case.snapshot(run)
         lifecycle.close(run, cleanup='complete')

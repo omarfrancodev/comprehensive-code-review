@@ -9,6 +9,7 @@ import re
 
 from ccr.archive import layout as review_layout
 from ccr.archive import reader as archive_reader
+from ccr.archive.legacy_report import without_retired_model_summary
 from ccr.contracts import review as review_contract
 from ccr.shared.json_io import read_bounded
 from ccr.shared.paths import safe_path
@@ -268,6 +269,6 @@ def show_history(history_dir: Path) -> str:
     report_bytes = _read(Path(value['history_dir']) / 'informe.md', CONTENT_LIMIT, 'historical report')
     if _hash(report_bytes) != value['report_sha256']:
         raise HistoryError('historical report changed after package verification')
-    report = report_bytes.decode('utf-8')
+    report = without_retired_model_summary(report_bytes).decode('utf-8')
     return ('AVISO: consulta histórica; no revalidada. La evidencia y los enlaces originales pueden no estar disponibles.\n\n'
             + report)

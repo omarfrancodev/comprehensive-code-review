@@ -21,7 +21,7 @@ class PriorityPolicyTests(unittest.TestCase):
     def test_canonical_reference_is_reachable_from_verification_and_consolidation(self):
         self.assertTrue(CANONICAL.is_file(), 'Missing canonical priority-calibration reference')
         files = ['SKILL.md', 'references/execution/reviewers.md',
-                 'references/execution/worker-packets.md', 'references/contracts/result-contract.md',
+                 'references/execution/worker-verification.md', 'references/contracts/result-contract.md',
                  'references/reporting/report-format.md', 'references/workflow/profiles.md']
         for file in files:
             with self.subTest(file=file):
@@ -46,4 +46,4 @@ class PriorityPolicyTests(unittest.TestCase):
                       findings=[], check_ids=[], coverage=dict(flows=[], limitations=[]))
         self.assertEqual(packets.validate(packet), [])
         self.assertIn('--expected-schema 13', (ROOT / 'SKILL.md').read_text(encoding='utf-8'))
-        self.assertIn('check_schema_version', (ROOT / 'references/execution/worker-packets.md').read_text(encoding='utf-8'))
+        self.assertIn('check_schema_version', (ROOT / 'references/execution/packet-consolidation.md').read_text(encoding='utf-8'))

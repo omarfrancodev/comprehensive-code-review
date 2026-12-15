@@ -14,7 +14,7 @@ class PolicyTests(unittest.TestCase):
     def test_workflow_requires_new_contract_and_keeps_packet1(self):
         skill = (ROOT/'SKILL.md').read_text(encoding='utf-8')
         self.assertIn('--expected-schema 13', skill)
-        artifacts = (ROOT/'references/archive/artifacts.md').read_text(encoding='utf-8')
+        artifacts = (ROOT/'references/archive/full-artifacts.md').read_text(encoding='utf-8')
         profiles = (ROOT/'references/workflow/profiles.md').read_text(encoding='utf-8')
         self.assertNotIn('--expected-schema 10', artifacts)
         self.assertIn('New final records use schema 13', profiles)
@@ -38,4 +38,5 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('before execution', workspaces)
         self.assertIn('receipt schema 2', workspaces)
         self.assertIn('never rename', packets)
-        self.assertIn('check_schema_version', packets)
+        consolidation = (ROOT/'references/execution/packet-consolidation.md').read_text(encoding='utf-8')
+        self.assertIn('check_schema_version', consolidation)

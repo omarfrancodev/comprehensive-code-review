@@ -15,7 +15,6 @@ from ccr.archive import compact, transactions
 from ccr.reporting import render, delivery
 from ccr.workflow.builders import build_check_disclosure
 from ccr.shared.git import repository_identity
-from ccr.contracts.model_usage import observation_from_metadata, append_model_observation
 from test_review_coverage13 import record13
 
 class ReviewFixTests(unittest.TestCase):
@@ -57,34 +56,62 @@ class ReviewFixTests(unittest.TestCase):
         result = compact.create_compact(prepared, record, render.render(record), inputs, sources)
         self.assertEqual(compact.read_compact(result['run_dir'])['record']['review_id'], prepared['review_id'])
 
-    def with_models(self, prepared, record, sources):
-        observation = observation_from_metadata({'observed_model': 'observed-review-model',
-            'model_source': {'kind': 'platform', 'reference': 'call-1'}},
-            actor={'kind': 'coordinator', 'name': 'coordinator', 'provider_id': None},
-            phase='coordination', activity='coordination')
-        ledger = append_model_observation(None, observation, review_id=record['review_id'],
-            harness_id=prepared['request']['producer']['harness_id'])
+    def test_compact_retention_discards_old_model_fields_and_evidence(self):
+        prepared = self.prepare()
+        record, sources = self.record_and_sources(prepared)
         context = json.loads(sources['evidence/context.json'])
-        context['model_usage_reference'] = 'evidence/model-usage.json'
+        context.update(model_usage_reference='evidence/model-usage.json',
+                       model_usage_diagnostics=['retired-metadata'])
         sources['evidence/context.json'] = json.dumps(context).encode()
-        sources['evidence/model-usage.json'] = json.dumps(ledger).encode()
-
-    def test_compact_report_shows_retained_model(self):
-        prepared = self.prepare()
-        record, sources = self.record_and_sources(prepared)
-        self.with_models(prepared, record, sources)
+        sources['evidence/model-usage.json'] = b'legacy-model-metadata'
         result = compact.create_compact(prepared, record, render.render(record), self.inputs, sources)
-        self.assertIn('observed-review-model', (Path(result['run_dir']) / 'informe.md').read_text(encoding='utf-8'))
-        compact.read_compact(result['run_dir'])
+        run = Path(result['run_dir'])
+        retained = compact.read_compact(run)['sources']
+        self.assertNotIn('evidence/model-usage.json', retained)
+        self.assertEqual(json.loads(retained['evidence/context.json']),
+                         {name: value for name, value in context.items() if not name.startswith('model_usage_')})
+        self.assertNotIn('Modelos por participante', (run / 'informe.md').read_text(encoding='utf-8'))
 
-    def test_oversized_raw_model_ledger_is_rejected_before_publish(self):
-        prepared = self.prepare()
+    def test_legacy_compact_report_verifies_and_delivers_without_its_model_appendix(self):
+        repo = self.root / 'repo'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, capture_output=True)
+        prepared = self.prepare(repo_identity=repository_identity(repo), archive_root=self.root / 'archive')
         record, sources = self.record_and_sources(prepared)
-        self.with_models(prepared, record, sources)
-        sources['evidence/model-usage.json'] += b' ' * 262145
-        with self.assertRaises(ValueError):
-            compact.create_compact(prepared, record, render.render(record), self.inputs, sources)
-        self.assertFalse(Path(prepared['run_dir']).exists())
+        result = compact.create_compact(prepared, record, render.render(record), self.inputs, sources)
+        run = Path(result['run_dir'])
+        report = run / 'informe.md'
+        appendix = ('\n### Modelos por participante\n\n'
+                    'Harness: test-harness\n\n| observed-review-model |\n').encode('utf-8')
+        original = report.read_bytes()
+        legacy_report = original + appendix
+        manifest_path = run / 'manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        marker_path = run / '.review-ownership.json'
+        marker = json.loads(marker_path.read_bytes())
+
+        def install_archived_report(raw):
+            report.write_bytes(raw)
+            manifest['hashes']['informe.md'] = hashlib.sha256(raw).hexdigest()
+            manifest_bytes = json.dumps(manifest).encode('utf-8')
+            manifest_path.write_bytes(manifest_bytes)
+            marker['manifest_sha256'] = hashlib.sha256(manifest_bytes).hexdigest()
+            marker_path.write_text(json.dumps(marker), encoding='utf-8')
+
+        install_archived_report(legacy_report)
+        self.assertEqual(compact.read_compact(run)['record']['review_id'], prepared['review_id'])
+        for mode, name in (('brief', 'resumen.md'), ('full', 'informe.md')):
+            with self.subTest(mode=mode):
+                target = delivery.deliver(run, mode, repo, repo / mode)
+                delivered = (target / name).read_text(encoding='utf-8')
+                self.assertNotIn('observed-review-model', delivered)
+                self.assertNotIn('Modelos por participante', delivered)
+                self.assertNotIn('model_usage_sha256', json.loads((target / '.ccr-delivery.json').read_bytes()))
+        self.assertEqual(report.read_bytes(), legacy_report)
+        modified = b'# Modified verdict\n' + legacy_report
+        install_archived_report(modified)
+        with self.assertRaisesRegex(ValueError, 'canonical record'):
+            compact.read_compact(run)
 
     def test_both_deliveries_use_retained_disclosure(self):
         repo = self.root / 'repo'

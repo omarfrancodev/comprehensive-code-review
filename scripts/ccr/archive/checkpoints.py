@@ -7,13 +7,16 @@ import stat
 import uuid
 
 from ccr.archive.coordination import _locked_run
-from ccr.archive.evidence import _capture_review_inputs, _input_object
+from ccr.archive.evidence import (
+    _capture_review_inputs, _input_object, discard_retired_model_fields, retired_model_reference_for_files,
+)
 from ccr.archive.integrity import (
     CHECKPOINT_EVIDENCE_COUNT_LIMIT, CHECKPOINT_EVIDENCE_LIMIT,
     CHECKPOINT_METADATA_LIMIT, PENDING_CONTEXT_LIMIT, verify_files as _verify_files,
 )
+from ccr.archive.legacy_report import replay_planned_report
 from ccr.archive.reader import load_run as _load_run
-from ccr.archive.retention import _execution_gate, _validate_model_usage_context
+from ccr.archive.retention import _execution_gate
 from ccr.archive.transactions import _archive_write, recover_trace as _recover_trace, save_manifest as _save_manifest
 from ccr.contracts import review as review_contract
 from ccr.reporting.render import render as render_review
@@ -61,7 +64,14 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
         raise
     if not isinstance(context, dict):
         raise ValueError('checkpoint context must be a JSON object')
+    transaction = manifest.get('checkpoint_transaction', {})
+    planned_hashes = transaction.get('planned_hashes', {})
     captured_inputs = manifest.get('review_inputs')
+    evidence_inputs = tuple(evidence_inputs or ())
+    retired_reference = retired_model_reference_for_files(
+        run, manifest, context, evidence_inputs, max_bytes=max_evidence_bytes)
+    if not planned_hashes or planned_hashes.get('pending/context.json') != _digest(_json_bytes(context)):
+        discard_retired_model_fields(context)
     supplied_inputs = context.get('review_inputs')
     if captured_inputs is not None:
         if supplied_inputs is None:
@@ -83,8 +93,11 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
     evidence_count = 0
     seen = {'context.json'.casefold()}
     previous_names = {name.casefold(): name for name in manifest.get('pending_hashes', {})}
-    for raw in evidence_inputs or []:
+    for raw in evidence_inputs:
         source = safe_path(raw)
+        if ('evidence/' + source.name == retired_reference
+                and 'pending/evidence/' + source.name not in planned_hashes):
+            continue
         if not stat.S_ISREG(source.stat().st_mode):
             raise ValueError('selected checkpoint evidence must be a regular file')
         name = _evidence_name(source.name)
@@ -113,8 +126,6 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
             source_contents['evidence/' + name.split('/', 2)[2]] = prior
             evidence_total += len(prior)
 
-    _validate_model_usage_context(context, lambda name: source_contents.get(name), manifest)
-
     diagnostics = _checkpoint_diagnostics(gate_errors)
     final = None
     if input_record is not None:
@@ -142,7 +153,9 @@ def _checkpoint_input_files(run, manifest, context_input, evidence_inputs, input
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         diagnostics.append('final source gate: ' + str(exc)[:1500])
                     payloads['pending/review.json'] = _json_bytes(final)
-                    payloads['pending/informe.md'] = render_review(final).encode('utf-8')
+                    report_name = 'pending/informe.md'
+                    payloads[report_name] = replay_planned_report(
+                        run, transaction, render_review(final).encode('utf-8'), name=report_name)
 
     diagnostics = _checkpoint_diagnostics(diagnostics)
     selected_names = set(payloads)

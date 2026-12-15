@@ -15,7 +15,7 @@ from ccr.contracts import review as review_contract, validation
 from ccr.reporting import markdown
 from ccr.reporting.blocks import coverage_lines, evidence_groups, evidence_lines
 from ccr.reporting.check_disclosure import disclosure_view, disclosure_lines
-from ccr.contracts.check_disclosure import EXPLANATION_COMMAND, OMITTED, safe_text, private_values, sensitive_text_ranges
+from ccr.contracts.check_disclosure import EXPLANATION_COMMAND, OMITTED, private_values, sensitive_text_ranges
 from ccr.reporting.render import confirmed_counts_text, previous_reviews_text, render_portable as render_record
 from ccr.reporting.projections import assessment_lines, resolution_by_id
 from ccr.shared.git import git as _git, repository_identity
@@ -191,7 +191,7 @@ def _write_file(path, data, owned_files):
         os.fsync(stream.fileno())
 
 def deliver(run_dir, delivery, project_root, output_root=None, context=None, *,
-            check_disclosure_context=None, check_disclosure_sources=None, model_usage_context=None):
+            check_disclosure_context=None, check_disclosure_sources=None):
     """Return a new delivery directory, refusing every implicit or unsafe destination."""
     if delivery not in {'full', 'brief'}:
         raise ValueError('an explicit delivery full|brief is required')
@@ -247,11 +247,7 @@ def deliver(run_dir, delivery, project_root, output_root=None, context=None, *,
                 raise ValueError('compact retained source is unavailable: ' + name)
             return compact_sources[name]
         return archive_source_bytes(source_run, source_manifest, overlay, name)
-    from ccr.archive.trace import NAME as TRACE_NAME
-    from ccr.reporting import models
     retained_context = json.loads(selected_source_bytes(run, manifest, {}, 'evidence/context.json')) if 'evidence/context.json' in manifest['hashes'] else {}
-    if compact_mode:
-        manifest['harness_id'] = request['producer']['harness_id']
     from ccr.execution.disclosure import SelectedDisclosureSources
     selected = SelectedDisclosureSources(check_disclosure_sources or {})
     if compact_sources is not None:
@@ -279,14 +275,6 @@ def deliver(run_dir, delivery, project_root, output_root=None, context=None, *,
         # No project-resource proof was pinned; disclose an explanation only.
         from ccr.reporting.check_disclosure import build_explanation_only_disclosure
         check_disclosure_context = build_explanation_only_disclosure(record)
-    events = ([json.loads(line) for line in selected_source_bytes(run, manifest, {}, TRACE_NAME).splitlines()]
-              if TRACE_NAME in manifest['hashes'] else
-              json.loads(compact_sources['evidence/compact-execution.json']) if compact_mode else None)
-    retained_models = models.model_usage_context(retained_context,
-        lambda name: selected_source_bytes(run, manifest, {}, name), manifest, record=record, events=events)
-    if model_usage_context is not None and model_usage_context != retained_models:
-        raise ValueError('supplied model usage differs from retained selection')
-    model_usage_context = retained_models
     projection = _Projection(record, manifest, project, source_hash,
         check_disclosure_context=check_disclosure_context, check_disclosure_sources=selected,
         editorial_texts=(context,) if any(context.values()) else ())
@@ -314,22 +302,20 @@ def deliver(run_dir, delivery, project_root, output_root=None, context=None, *,
         for row in projection.disclosure['checks']:
             additional.append('- **' + row['id'] + '**')
             additional.extend(disclosure_lines(row))
-    additional.extend(models.model_lines(model_usage_context, sanitize=lambda value: projection.text(safe_text(value))))
     report_name = 'informe.md' if delivery == 'full' else 'resumen.md'
     if additional:
         files[report_name] += ('\n'.join(additional) + '\n').encode('utf-8')
     contextual = _context_markdown(context, projection)
     if contextual is not None:
         files['contexto.md'] = _human(contextual.decode('utf-8')).encode('utf-8')
-    new_policy = record['schema_version'] in (12, 13) or projection.disclosure is not None or model_usage_context.get('sha256') is not None
+    new_policy = record['schema_version'] in (12, 13) or projection.disclosure is not None
     receipt = {'schema_version': 3 if compact_mode else 2 if new_policy else 1, 'delivery': delivery, 'source_id': identifier,
         'source_id_kind': 'review_id' if record['schema_version'] in (6, 7, 8, 9, 10, 11, 12, 13) else 'run_id',
         'source_hash': source_hash, 'source_schema_version': record['schema_version'], 'projection': 'portable',
         'projected_fields': projection.changed, 'hashes': {name: _hash(data) for name, data in files.items()}}
     if new_policy:
         receipt.update(projection_policy='project-resources-v1',
-            check_disclosure_sha256=projection.disclosure['check_disclosure_sha256'] if projection.disclosure else None,
-            model_usage_sha256=model_usage_context.get('sha256'))
+            check_disclosure_sha256=projection.disclosure['check_disclosure_sha256'] if projection.disclosure else None)
     if compact_mode:
         receipt['artifact_mode'] = 'compact'
     files['.ccr-delivery.json'] = _json(receipt)

@@ -13,7 +13,6 @@ def main(argv=None, *, prog=None):
     parser.add_argument("--timeout", type=float, default=900)
     parser.add_argument('--role', default='external_worker', help='Measurement label; does not configure the agent')
     parser.add_argument('--phase', default='unknown', help='Measurement phase label')
-    parser.add_argument('--model', help='Actual model identifier, if known; does not select it')
     parser.add_argument('--harness', help='Actual execution environment, if known')
     args = parser.parse_args(argv)
     try:

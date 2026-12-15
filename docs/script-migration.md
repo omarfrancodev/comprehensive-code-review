@@ -57,7 +57,6 @@ Los 27 módulos anteriores se dividieron por responsabilidad. Esta tabla ubica s
 | `review_setup` | `ccr.workflow.builders`, `ccr.workflow.setup`, `ccr.execution.candidates` y `ccr.cli.setup` |
 | `review_check_receipts` | `ccr.contracts.receipts`, `ccr.execution.checks` y `ccr.cli.checks` |
 | `review_comment` | `ccr.reporting.comment` y `ccr.cli.comment` |
-| `review_model_usage` | `ccr.contracts.model_usage` |
 
 Los imports Python directos de `review_*`, las rutas de archivo de esos módulos y los alias de módulos en `sys.modules` se retiraron. Para actualizar un consumidor, usa el módulo `ccr.*` propietario indicado arriba; consulta [el índice de módulos](../scripts/README.md) para su responsabilidad, efectos, contratos y pruebas. Los datos persistidos y sus esquemas no cambian.
 

@@ -59,7 +59,7 @@ def run(args):
                 "status": "failed", "review_validated": False,
                 "descendant_lifecycle": "adapter_responsibility; runner timeout termination is best effort",
                 "workspace_cleanup_ready": False}
-    metadata.update(role=args.role, phase=args.phase, model=args.model, harness=args.harness,
+    metadata.update(role=args.role, phase=args.phase, harness=args.harness,
                     sessions=None, executor_invocations=1, usage=normalize_usage(), usage_status='unavailable',
                     tool_calls=None, repeated_reads=None, tool_output_chars=None)
     started = time.monotonic()

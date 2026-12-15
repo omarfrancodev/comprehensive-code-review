@@ -19,14 +19,14 @@ Assignment: [owner ID; ABCDE areas and specific aspects; required depth]. Do not
 Scope: [owned flows, files/symbols and adjacent producer/consumer interfaces].
 Questions: [observable requirements, questions and named invariants to settle].
 Return: [decisive paths/check IDs, inspected flows/aspects and remaining gaps;
-         discovery packet under worker-packets.md, no full matrix/report].
+         discovery packet under worker-discovery.md, no full matrix/report].
 Inputs: [pinned scope, context record or relevant embedded subset].
 Workspace/permissions: [actual path or immutable objects; assigned safe checks].
 Validation: [owned check IDs and reusable neutral evidence].
 Use shared facts; inspect raw assigned code independently. Do not read other
 findings or existing review comments until collection. Do not fix code or
 mutate remote systems. Record owned fixtures before cleanup.
-Load worker-packets.md and its discovery section with this brief. Return
+Load the [common envelope](worker-packets.md) and [discovery packet](worker-discovery.md) with this brief. Return
 one compact discovery packet: candidates, check IDs, covered flows and
 material limitations. No full user report.
 ```
@@ -51,7 +51,7 @@ Supply minimal shared facts, exact version, groups, baseline access, decisive pa
 
 Trace actual requirements/mechanisms, registration conventions and consumers. Use baseline for introduced/preexisting/unknown origin. Reproduce when evidence is insufficient; decisive static flow is acceptable. Validate fixtures before interpreting failures. In-memory stores do not establish relational translation, constraints or credible-scale performance.
 
-Load worker-packets.md and its verification section. Return decisions for assigned IDs, decisive evidence and only changed assessments; unchanged candidate prose/check records stay referenced. Independence follows profiles.md; same-session fallback is disclosed. Decisions account for all assigned IDs; final rejected-claim retention stays limited to material uncertainty, withdrawal or likely repeat investigation. Preserve raw packets.
+Load the [common envelope](worker-packets.md) and [verification packet](worker-verification.md). Return decisions for assigned IDs, decisive evidence and only changed assessments; unchanged candidate prose/check records stay referenced. Independence follows profiles.md; same-session fallback is disclosed. Decisions account for all assigned IDs; final rejected-claim retention stays limited to material uncertainty, withdrawal or likely repeat investigation. Preserve raw packets.
 
 Grouped verification includes pertinent external claims and material questions after the contrast, with source provenance available to the verifier. Verify their mechanism/severity instead of adopting their conclusion. Missing tests or manually managed migrations are not automatically defects. Keep deployment prerequisites and uncertain business rules distinct; retain evidenced state/input defects. CI evidence must name its actual revision and result.
 

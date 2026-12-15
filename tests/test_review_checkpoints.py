@@ -15,7 +15,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 from recovery_fixtures import context10, record10, selection, source_events
 from ccr.reporting import delivery as review_delivery
-from ccr.contracts import model_usage as review_model_usage
 
 
 class CheckpointTests(unittest.TestCase):
@@ -62,13 +61,14 @@ class CheckpointTests(unittest.TestCase):
         return value
 
     def prepare_promotable_checkpoint(self, *, external_source=None, captured_hash=None,
-                                      expected_gate_error=None):
+                                      captured_reference=None, expected_gate_error=None):
         run = self.prepare7()
         final = self.final_record(run)
         context_file = self.write('valid-context.json', context10(final))
         if external_source is not None:
             context = self.read(context_file)
-            context['review_inputs']['sources']['evidence/requirements.md'] = captured_hash
+            reference = captured_reference or 'evidence/' + external_source.name
+            context['review_inputs']['sources'][reference] = captured_hash
             context_file = self.write('valid-context.json', context)
         artifacts.register(run, [], context_input=context_file)
         for raw in source_events(final):
@@ -146,54 +146,32 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue((run / 'review.json').is_file())
         self.assertEqual(artifacts.validate(run, require_retained=True)['retained'], True)
 
-    def test_private_model_usage_sidecar_is_selected_and_retained_by_link(self):
+    def test_checkpoint_and_retain_discard_old_model_evidence(self):
+        from ccr.cli.artifacts import preflight_run
+
         run, context_file, packets = self.prepare_promotable_checkpoint()
-        manifest = self.read(run / 'cierre.json')
-        observation = review_model_usage.observation_from_metadata(
-            {'model': 'configured-coordinator'},
-            actor={'kind': 'coordinator', 'name': 'coordinator', 'provider_id': None},
-            phase='report', activity='reporting')
-        ledger = review_model_usage.append_model_observation(
-            None, observation, review_id='CR-' + manifest['run_id'],
-            harness_id=manifest['harness_id'])
         context = self.read(context_file)
-        context['model_usage_reference'] = 'evidence/model-usage.json'
-        linked_context = self.write('model-context.json', context)
-        model_usage_file = self.write('model-usage.json', ledger)
-
-        artifacts.checkpoint(run, context_input=linked_context,
-            evidence_inputs=packets + [model_usage_file],
-            input_record=run / 'pending' / 'review.json', phase='report')
-        pending = self.read(run / 'cierre.json')
-        self.assertIn('pending/evidence/model-usage.json', pending['pending_hashes'])
-        pending_context = self.read(run / 'pending' / 'context.json')
-        self.assertEqual(pending_context['model_usage_reference'], 'evidence/model-usage.json')
-        self.assertNotIn('model-usage', pending_context['review_inputs']['sources'])
-
-        artifacts.retain(run)
-        retained = self.read(run / 'cierre.json')
-        self.assertIn('evidence/model-usage.json', retained['hashes'])
-        self.assertEqual(self.read(run / 'evidence' / 'model-usage.json'), ledger)
-
-    def test_model_usage_link_with_wrong_review_binding_fails_before_checkpoint_write(self):
-        run, context_file = self.start_run()
-        context = self.read(context_file)
-        context['model_usage_reference'] = 'evidence/model-usage.json'
-        linked_context = self.write('wrong-model-context.json', context)
-        manifest = self.read(run / 'cierre.json')
-        observation = review_model_usage.observation_from_metadata(
-            {'model': 'configured-coordinator'},
-            actor={'kind': 'coordinator', 'name': 'coordinator', 'provider_id': None},
-            phase='discovery', activity='coordination')
-        wrong_ledger = review_model_usage.append_model_observation(
-            None, observation, review_id='CR-' + 'b' * 20,
-            harness_id=manifest['harness_id'])
-        sidecar = self.write('model-usage.json', wrong_ledger)
-        before = self.snapshot(run)
-        with self.assertRaisesRegex(ValueError, 'another review'):
-            artifacts.checkpoint(run, context_input=linked_context,
-                evidence_inputs=[sidecar], phase='discovery')
-        self.assertEqual(self.snapshot(run), before)
+        context.update(model_usage_reference='evidence/model-usage.json',
+                       model_usage_diagnostics=['retired-metadata'])
+        context_file = self.write('context.json', context)
+        final = self.write('final.json', self.final_record(run))
+        ready, status = preflight_run(
+            run, context_file, phase='retain', input_file=final,
+            evidence_inputs=packets + [Path(context_file).with_name('model-usage.json')],
+        )
+        self.assertEqual(status, 0, ready)
+        ledger = self.write('model-usage.json', {'retired': 'example-model'})
+        pending = artifacts.checkpoint(
+            run, context_input=context_file, evidence_inputs=packets + [ledger],
+            input_record=final, phase='report',
+        )
+        self.assertNotIn('model-usage.json', str(pending['inventory']))
+        saved = self.read(run / 'pending/context.json')
+        self.assertFalse({'model_usage_reference', 'model_usage_diagnostics'} & saved.keys())
+        artifacts.retain(run, context_input=context_file, evidence_inputs=packets + [ledger])
+        self.assertFalse((run / 'evidence/model-usage.json').exists())
+        self.assertNotIn('model_usage_reference', self.read(run / 'evidence/context.json'))
+        self.assertNotIn('Modelos por participante', (run / 'informe.md').read_text(encoding='utf-8'))
 
     def test_captured_external_source_hash_is_checked_before_retention(self):
         requirements = self.write('requirements.md', {'revision': 'current'})

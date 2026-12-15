@@ -2,6 +2,22 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
+## unreleased
+
+Cambios preparados para CCR 3.12.0.
+
+### Changed
+
+#### Distribución y documentación
+
+- Reducir el contexto inicial de la skill y cargar las referencias según la fase, el rol y la ruta de archivo. Separar la preparación y el cierre compactos y completos, los contratos históricos y el formato del comentario público. Conservar las comprobaciones de preflight, retención y cierre. [Medición y validación](docs/validation/2026-12-14-carga-selectiva-ccr.md)
+
+### Removed
+
+#### Harness e integraciones
+
+- Retirar la captura opcional del modelo por participante. Se eliminan `setup model-usage`, `--model` en `runner` y `metrics`, y el resumen de modelos de los informes y entregas. Las consultas actuales omiten el anexo histórico. [Notas de compatibilidad](docs/releases/3.12.0.md)
+
 ## 3.11.0 — 2026-12-14
 
 ### Fixed

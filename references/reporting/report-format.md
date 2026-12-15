@@ -1,8 +1,10 @@
 # User reports and public comments
 
-Use one canonical final record from result-contract.md. Report in the user's language; internal enums remain stable. The optional renderer produces Spanish Markdown; other languages/requested formats map the same fields manually. Persist canonical JSON internally under artifacts.md; do not duplicate full JSON in the user response unless requested. Explicit full/brief project delivery uses delivery.md; the brief projection never replaces the required complete internal report or changes its verdict/coverage.
+Use one [canonical final record](../contracts/result-contract.md). For public comments load [their format](public-comment-format.md). Report in the user's language; internal enums remain stable. The optional renderer produces Spanish Markdown; other languages/requested formats map the same fields manually. Persist canonical JSON internally under artifacts.md; do not duplicate full JSON in the user response unless requested. Explicit full/brief project delivery uses delivery.md; the brief projection never replaces the required complete internal report or changes its verdict/coverage.
 
 ## Presentation rules
+
+Use `**ID**` for check labels, unresolved finding labels and re-review ledger labels in both projections, keeping punctuation outside the bold span. Preserve the actual ID, link target, blank lines around HTML anchors and the established finding heading hierarchy. Escape supplied text separately from generated Markdown. Equivalent full/brief delivery labels follow the same convention; inline cross-references need not repeat label formatting. Historical IDs remain unchanged.
 
 Public finding wording may use the optional source-bound editorial context in [publication.md](publication.md). This view never changes the source record or its technical decisions; omitted edits inherit original text. Use the same edited correction in the finding and its acceptance condition. Complete the single editorial pass even when the helper verifies body integrity; private reports and portable full/brief exports retain original finding text.
 
@@ -28,85 +30,11 @@ For final schemas 10/11, the private report states the initial and effective pro
 
 Then conditional sections, in this order: uncertainties; conditions/reservations; re-review ID changes; residual resources or actual publication outcome. Omit successful cleanup mechanics. Residual resources need exact paths and next actions. Reused evidence/substantive reruns are identified. No executed checks means an explicit static-only statement.
 
-```markdown
-## [Code Review | Re-review | Complement Code Review] — [functional subject]
-
-### Veredicto: **[translated allowed value]**
-
-[specific reason].
-
-- **Alcance:** [project] · [translated mode]
-- **ID de revisión:** CR-[actual run_id]
-- **Revisión anterior:** [previous report link and review ID, if applicable]
-- **Versión:** [base] → [head/snapshot]
-- **Destino:** [if applicable]
-- **Responsable del MR/PR:** [verified account/name or No identificado; local label: Responsable]
-- **Autores del cambio:** [verified accounts/display names or No identificados]
-- **MR/PR:** [verified reference link; local label: Referencia]
-- **Perfil:** [translated profile] — [observable reason]
-- **Verificación:** [translated mode]
-- **Descripción:** [status and concise result; local: No aplica; revisión local]
-
-### Hallazgos
-
-**Confirmados:** 🔴 P0: [count] · 🟠 P1: [count] · 🟡 P2: [count] · 🔵 P3: [count]
-
-### [icon] [priority name] · [P0–P3] — [stable ID]
-
-#### [display ordinal]. [specific title]
-
-- **Ubicación:** [precise reference] · **Origen:** [translated origin]
-- **Escenario:** [conditions → expected/actual failure]
-- **Impacto:** [concrete consequence]
-- **Evidencia:**
-  - **[canonical check ID](#canonical-check-ID)** — Resultado en Validación.
-    - [distinct observation beyond the check result]
-  - **Inspección estática** — [decisive static source/flow without a check]
-- **Corrección requerida:** [observable behavior]
-- **Bloqueante:** [yes/no; reason when yes]
-
-### Validación
-
-- **[canonical check ID]**: [state and actual execution revision; reuse/rerun reason where applicable]
-  - **Propósito:** [behavior, condition or hypothesis declared before execution]
-  - **Resultado:** [observed output, skipped/blocked reason]
-  - **Referencia de ejecución:** [actual safe source link]
-
-- **Cobertura:**
-  - [one inspected flow per item; material gaps appear under uncertainties]
-
-### Matriz ABCDE
-
-| Área | Estado | Evidencia o motivo | Hallazgos |
-|---|---|---|---|
-| A — Arquitectura y diseño | [state] | [decisive paths/checks or applicability/pending reason] | [IDs or —] |
-| B — Comportamiento y negocio | [state] | [evidence/reason] | [IDs or —] |
-| C — Contratos e integración | [state] | [evidence/reason] | [IDs or —] |
-| D — Datos y persistencia | [state] | [evidence/reason] | [IDs or —] |
-| E — Seguridad y operación | [state] | [evidence/reason] | [IDs or —] |
-```
+See the [private report example](../../docs/examples/user-report.md) for the complete Markdown template.
 
 Use review-areas.md states and scope rules; Cubierta means inspected, including any confirmed findings. Each row is concise and references existing findings. No overall risk level or quality score. Legacy version 1 records have no guessed matrix.
 
 When no findings are confirmed, keep Hallazgos and four zero counts, then say no defects were confirmed within the reviewed scope. Target 60–120 words per finding without omitting decisive evidence. Validation summarizes checks.evidence and actual observed outputs; command text alone is insufficient. With no executions, state static-only and any unexecuted required checks. Report every prior ID's reassessed or not_reevaluated status and provenance in re-review changes, even when absent from findings.
-
-## Public Comment Format — fixed order
-
-Use `**ID**` for check labels, unresolved finding labels and re-review ledger labels in both projections, keeping punctuation outside the bold span. Preserve the actual ID, link target, blank lines around HTML anchors and the established finding heading hierarchy. Escape supplied text separately from generated Markdown. Equivalent full/brief delivery labels follow the same convention; inline cross-references need not repeat label formatting. Historical IDs remain unchanged.
-
-Reuse the canonical title/hierarchy, verdict, review ID, scope/version/reference, **MR/PR responsible person and change authors**, description result, Hallazgos/counts, confirmed blocks and validation. Public validation includes check IDs, actual execution revision, meaningful public-safe output/results, blockage and safe evidence links. Keep private commands, paths, worker mechanics and raw logs in internal/user records. Then conditional uncertainties, conditions/reservations and re-review changes with safe source links. Omit ABCDE, profile selection, archive paths and measurements. Material gaps still explain the verdict. Use the same finding block.
-
-Variants:
-
-- Clean: metadata, description, clean-review sentence, validation/limits.
-- Findings: metadata, description, confirmed blocks, validation, uncertainties/conditions if applicable.
-- Insufficient evidence: metadata, description, validation and specific material uncertainty/pending proof; no invented defect heading. Confirmed nonblockers can still appear.
-
-Responsibility is operational MR/PR assignment: explicit verified user mapping, otherwise assignee(s), otherwise MR/PR creator as a disclosed source fallback, otherwise No identificado. It does not establish change authorship. Multiple assignees use a verified designated account or verified display names. Local responsibility needs a supplied/verified mapping; do not assign uncommitted changes to the HEAD author automatically.
-
-Change authors are separately collected once from actual version-bound platform commits or the selected Git range. Retain each identity source and relevant commit IDs under result-contract.md. Co-author trailers can supply declared display-name provenance; mentions require a verified platform account mapping. Git author metadata proves recorded attribution, not real-world identity or account ownership. Deduplicate only identities with supported equivalence. The MR/PR creator, assignee, committer and reviewers are not automatically authors. Uncommitted local authors stay unknown unless an explicit attribution maps them to the reviewed snapshot. Always render the schemas3–10 authors slot; unknown is No identificados. Mention only verified accounts; never derive @usernames from names/emails. Missing identity alone is not a code defect or reason to repeat discovery.
-
-Publishing uses publication.md. Public validation is projected from typed check fields before rendering: it keeps IDs, source revisions, statuses, failure kinds and product evidence, while omitting local execution references. Free-text reuse/rerun reasons and evidence containing internal paths or commands need a source-bound `check-publication-context`; this is separate from historical limitation classification. A draft must be prepared and verified against the exact UTF-8 body before an already-authorized send. A draft or description correction does not authorize a remote edit.
 
 ## Execution information by audience
 
@@ -135,11 +63,9 @@ The same Markdown hierarchy applies to full reports and public comments. Private
 
 This is a partial presentation fragment, not a complete result. Escape all supplied prose separately from generated Markdown; encode legacy ID fragments. Purpose/result/impact remain different facts, rather than three restatements of the defect.
 
-## Accredited checks and private models
+## Accredited checks
 
 Final 12 uses the validated check-disclosure projection. Alongside purpose/result, show the sanitized command and eligible project resources when selected proof accredits the pinned input and executed bytes. A CCR-created/modified entrypoint or unknown origin uses a concrete explanation of method, scenario and result; do not label that invocation as a project resource. Remove sensitive path components/arguments and mark sanitized representations. The same decision applies across public comment, requested handoff and local full/brief/JSON, without reintroducing raw commands in evidence or prose.
-
-Private reports and local full/brief include a model summary by actual participant/phase: configured model, observed model, status, and sanitized provenance or reason for absence. Unknown is explicit and is never guessed from harness/provider IDs. A ledger with coordination alone must disclose reviewers missing capture. Preserve observed changes/conflicts and link the selected ledger digest; do not export raw ledger bytes. Public comments and public handoff omit model/worker provenance. See [the maintained example](../../docs/examples/check-disclosure-and-models.md).
 
 ## Schema 13 grouped coverage
 

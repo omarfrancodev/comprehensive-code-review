@@ -158,22 +158,6 @@ class HarnessTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 harness.validate_identity(altered)
 
-    def test_model_observations_do_not_change_harness_identity(self):
-        from ccr.contracts import model_usage as review_model_usage
-        identity = self.resolve('Codex Desktop')
-        before = copy.deepcopy(identity)
-        observation = review_model_usage.observation_from_metadata(
-            {'observed_model': 'model-version-observed', 'model_source': {
-                'kind': 'platform', 'reference': 'call-17'}},
-            actor={'kind': 'coordinator', 'name': 'coordinator', 'provider_id': 'ctx-1'},
-            phase='discovery', activity='coordination')
-        ledger = review_model_usage.append_model_observation(
-            None, observation, review_id='CR-' + 'a' * 20, harness_id=identity['harness_id'])
-        harness.validate_identity(identity)
-        self.assertEqual(identity, before)
-        self.assertEqual(ledger['harness_id'], identity['harness_id'])
-        self.assertNotIn('model', identity)
-
 
 class ArchiveHarnessTests(unittest.TestCase):
     setUp = fixtures.ArchiveTests.setUp
