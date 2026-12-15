@@ -151,7 +151,7 @@ python /ruta/skill/scripts --help
 python /ruta/skill/scripts artifacts --help
 ```
 
-La raíz lista las doce áreas sin cargar sus servicios. El [mapa de módulos](../scripts/README.md) identifica responsabilidades, efectos, contratos y pruebas. Consulta la [guía de migración](script-migration.md) para los equivalentes y la ruptura de imports. Las convenciones de la petición al agente no sustituyen los argumentos del CLI.
+La raíz lista las doce áreas sin cargar sus servicios. El [mapa de módulos](../scripts/README.md) identifica responsabilidades, efectos, contratos y pruebas. Las convenciones de la petición al agente no sustituyen los argumentos del CLI.
 
 | Área | Propósito |
 |---|---|
