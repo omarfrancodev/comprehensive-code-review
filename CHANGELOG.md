@@ -2,9 +2,7 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
-## unreleased
-
-Cambios preparados para CCR 3.12.0.
+## 3.12.0 — 2026-12-15
 
 ### Changed
 
