@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from ccr.reporting import markdown
 from ccr.reporting.check_disclosure import disclosure_view, sanitize_public_detail
 from ccr.contracts import check_disclosure
-from ccr.contracts.assessment import resolution_decisions, source_references
+from ccr.contracts.assessment import ACTIVATION_RATIONALE_LIMIT, resolution_decisions, source_references
 from ccr.contracts.check_disclosure import EXPLANATION_COMMAND, OMITTED, sensitive_text_ranges
 from ccr.contracts.disclosure_paths import _POSIX_PATH, _QUOTED_PATH, _SOURCE_TOKENS, _local_start, source_tokens
 from ccr.contracts.disclosure_text import sensitive_values_from_text
@@ -115,7 +115,6 @@ class _Projection:
         assessment.scope.delta[].detail assessment.findings[].verification.obligation
         assessment.findings[].verification.trigger assessment.findings[].verification.consequence
         assessment.findings[].verification.consumer assessment.findings[].verification.question
-        assessment.findings[].verification.activation.rationale
         assessment.findings[].resolution.conditions[] assessment.findings[].reopening.detail
         assessment.findings[].reopening.condition'''.split())
 
@@ -468,6 +467,12 @@ class _Projection:
             projected = self.text(value, omit_commands=False).replace('\\', '/')
             if projected.startswith('/'):
                 projected = '[ubicación privada retenida]'
+        elif field == 'assessment.findings[].verification.activation.rationale':
+            projected = ' '.join(self.text(value).splitlines())
+            if not projected.strip():
+                projected = OMITTED
+            elif len(projected) > ACTIVATION_RATIONALE_LIMIT:
+                projected = projected[:ACTIVATION_RATIONALE_LIMIT - 1].rstrip() + '…'
         elif field in self.PROSE:
             projected = self.text(value)
         else:

@@ -174,3 +174,36 @@ class ActivationArchiveTests(unittest.TestCase):
                     projected = portable['assessment']['findings'][0]['verification']['activation']
                     self.assertEqual(projected['kind'], 'edge')
                     self.assertEqual(projected['likelihood'], 'unknown')
+
+    def test_both_deliveries_allow_redaction_to_expand_a_max_length_rationale(self):
+        case = full_fixtures.Full13ArchiveTests()
+        self.addCleanup(case.doCleanups)
+        rationale = 'The private log /tmp records an interruption. '.ljust(320, 'é')
+
+        def classify(record, repo):
+            activate(with_assessment(record), rationale=rationale)
+
+        fixture, run = case.complete_archive(repository_record_update=classify)
+        source_files = ('review.json', 'informe.md', 'cierre.json')
+        original = {name: (run / name).read_bytes() for name in source_files}
+        record = json.loads(original['review.json'])
+        self.assertEqual(review.validate(record), [])
+
+        for mode, filename in [('full', 'informe.md'), ('brief', 'resumen.md')]:
+            with self.subTest(mode=mode):
+                target = deliver(run, mode, fixture.repo, fixture.repo / mode)
+                text = (target / filename).read_text(encoding='utf-8')
+                self.assertIn(LABEL, text)
+                self.assertNotIn('/tmp', text)
+                if mode == 'full':
+                    portable = json.loads((target / 'review.json').read_bytes())
+                    self.assertEqual(review.validate(portable), [])
+                    projected = portable['assessment']['findings'][0]['verification']['activation']
+                    self.assertEqual(projected['kind'], 'edge')
+                    self.assertEqual(projected['likelihood'], 'unknown')
+                    self.assertEqual(len(projected['rationale']), 320)
+                    self.assertIn('[ruta privada]', projected['rationale'])
+                    self.assertNotIn('/tmp', projected['rationale'])
+                    self.assertTrue(projected['rationale'].endswith('…'))
+
+        self.assertEqual({name: (run / name).read_bytes() for name in source_files}, original)

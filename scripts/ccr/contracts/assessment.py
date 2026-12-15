@@ -15,6 +15,7 @@ LINEAGE_VERSIONS = (2, 3, ASSESSMENT_VERSION)
 AUTHORIZATION_VERSIONS = (3, ASSESSMENT_VERSION)
 ACTIVATION_KINDS = {'ordinary', 'edge', 'unknown'}
 LIKELIHOOD_LEVELS = {'high', 'medium', 'low', 'unknown'}
+ACTIVATION_RATIONALE_LIMIT = 320
 
 VERIFICATION_FIELDS = {'obligation', 'trigger', 'consequence', 'consumer', 'question'}
 REOPENING_REASONS = {'new_evidence', 'condition_changed', 'pending_gate'}
@@ -77,9 +78,10 @@ def _validate_activation(value, state, path):
     rationale = activation.get('rationale')
     state.text(rationale, path + '.rationale')
     if isinstance(rationale, str) and (
-            len(rationale) > 320 or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in rationale)
+            len(rationale) > ACTIVATION_RATIONALE_LIMIT
+            or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in rationale)
             or rationale.splitlines() != [rationale]):
-        state.error(path + '.rationale', 'expected a single UTF-8 line of at most 320 characters')
+        state.error(path + '.rationale', f'expected a single UTF-8 line of at most {ACTIVATION_RATIONALE_LIMIT} characters')
 
 
 def _evidence_ids(value, known, state, path, *, required=True):
