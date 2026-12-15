@@ -1,6 +1,6 @@
 # Archive 8/layout 2: coordinator lifecycle
 
-Use an exclusive owned evidence session. Before a second run, perform bounded `lookup` and inspect its candidates; choose an exact run explicitly if continuing or restarting. This example starts a new review. Replace absolute paths and the skill version with observed values. `scope.json`, the selected `reference-index.json`, and the inputs needed to hash it exist in the session before prepare.
+Use an exclusive owned evidence session. Before a second run, perform bounded `lookup` and inspect its candidates; choose an exact run explicitly if continuing or restarting. This example starts a new review. Replace the absolute paths and set `CCR_SKILL_VERSION` to `metadata.version` from the loaded `SKILL.md`. `scope.json`, the selected `reference-index.json`, and the inputs needed to hash it exist in the session before prepare.
 
 ```sh
 # ccr-example: lookup, then inspect/select explicitly; lookup never chooses for you
@@ -42,7 +42,7 @@ python /absolute/skill/scripts artifacts prepare \
   --scope-file /absolute/owned/session/evidence/scope.json \
   --current-inputs /absolute/owned/session/evidence/current-inputs.json \
   --profile-input /absolute/owned/session/evidence/profile-selection.json \
-  --skill-version 3.5.0 --harness unknown \
+  --skill-version "$CCR_SKILL_VERSION" --harness unknown \
   --temporary-path /absolute/owned/session --output-root /absolute/archive
 ```
 
@@ -202,6 +202,6 @@ python /absolute/skill/scripts artifacts validate \
   --run-dir /absolute/returned/run --require-complete
 ```
 
-If any step fails, preserve this exact run/session and inspect its reported transaction. A different request is not a retry. Recovery and explicitly abandoned unprepared restarts are documented in [recovery.md](../../references/archive/recovery.md). `archive7-lifecycle.md` remains historical guidance only.
+If any step fails, preserve this exact run/session and inspect its reported transaction. A different request is not a retry. Recovery and explicitly abandoned unprepared restarts are documented in [recovery.md](../../references/archive/recovery.md).
 
 For checks, retain selected input/argv/resource proof before cleanup and use the same validated disclosure in public and portable views. See the [check disclosure example](check-disclosure.md).

@@ -18,9 +18,9 @@ npx skills add omarfrancodev/comprehensive-code-review -g -a claude-code
 npx skills add omarfrancodev/comprehensive-code-review -a codex --copy -y
 ```
 
-Requiere Node.js/npm. Consulta la [guía de instalación y actualización](docs/installation.md) para requisitos comprobados, descarga ZIP, agentes y precauciones al actualizar copias.
+Requiere Node.js/npm. Consulta la [guía de instalación y actualización](docs/installation.md) para los requisitos, la descarga ZIP y las opciones de actualización.
 
-Los helpers opcionales usan una entrada única, `python /ruta/skill/scripts <área> ...`, desde cualquier directorio; no necesitan instalación Python. Consulta [uso y migración de scripts](docs/script-migration.md) para las doce áreas y la ruptura de imports anterior.
+Los helpers opcionales se ejecutan como `python /ruta/skill/scripts <área> ...` desde cualquier directorio y usan Python 3.10+ con su biblioteca estándar. Consulta [helpers y validación](docs/usage.md#helpers-y-validación).
 
 ## Uso
 
@@ -46,8 +46,6 @@ Usa comprehensive-code-review --delivery brief --output docs/revisiones para rev
 | extended | Automático y explícito: tres a cinco descubridores independientes; uno o dos lotes finales, combinados o particionados en candidatos e invariantes. |
 
 Sin perfil solicitado, la selección es automática según mecanismos, requisitos y cobertura. Un perfil explícito permanece fijo. Ningún perfil elimina los checks obligatorios, la persistencia ni el aislamiento de ejecuciones. La [guía de uso](docs/usage.md) explica selección, límites y revisiones incrementales.
-
-Los nombres anteriores `economy` y `balanced` siguen funcionando como alias de `focused` y `standard`.
 
 ## Cobertura ABCDE
 
@@ -78,6 +76,8 @@ El destino predeterminado es `<checkout-persistente>/docs/ccr/reviews/<alcance>/
 
 La raíz predeterminada es `<home>/.comprehensive-code-review/reviews/`. Si falla la escritura, la skill prueba `<checkout-principal>/.comprehensive-code-review/reviews/` en la misma ejecución. En cualquier raíz se conserva la estructura `<repository-group>/<logical-scope-group>/<UTC-created>--<version-hint>--<run-id>/`. Por ejemplo, las versiones de un MR comparten `mr-1010/`; cada ejecución muestra la fecha UTC, la cabeza revisada y su ID único en la carpeta. Los informes no reciben fechas adicionales.
 
+El archivo completo conserva estos artefactos:
+
 | Artefacto | Propósito |
 |---|---|
 | `informe.md` | Informe legible de la revisión. |
@@ -86,11 +86,11 @@ La raíz predeterminada es `<home>/.comprehensive-code-review/reviews/`. Si fall
 | `trazabilidad.jsonl` | Hitos de la revisión y referencias a su evidencia. |
 | `evidence/` | Evidencia seleccionada necesaria para reproducir o auditar resultados. |
 
-El archivo se verifica antes de limpiar recursos propios. Una revisión cerrada permanece inmutable; otra revisión crea un registro enlazado y una entrega posterior conserva el vínculo con el original. Las mediciones son optativas, solo para una evaluación de coste solicitada. Consulta [archivo y ejecución](docs/usage.md#archivo-interno-y-ejecución).
+CCR elige entre archivo compacto y completo según el alcance y las obligaciones de la revisión. Ambos conservan el informe y el resultado. El archivo se verifica antes de limpiar recursos propios. Una revisión cerrada permanece inmutable; otra revisión crea un registro enlazado y una entrega posterior conserva el vínculo con el original. Las mediciones son optativas, solo para una evaluación de coste solicitada. Consulta [archivo y ejecución](docs/usage.md#archivo-interno-y-ejecución).
 
-Antes de ofrecer repetir o consultar un resultado anterior, CCR verifica que los cambios efectivos, el contexto y los materiales sigan siendo equivalentes. Los cambios reales o la evidencia insuficiente inician una revisión nueva sin confirmación adicional. La selección explícita compara vigencia y puede devolver empate o búsqueda incompleta; nunca decide por el orden de carpetas. Los resultados históricos incompatibles se preservan y pueden portarse como consulta mínima. Consulta [recuperación y continuidad](references/archive/recovery.md).
+CCR comprueba si los cambios efectivos y los insumos siguen siendo equivalentes antes de ofrecer reutilizar una revisión. Si cambian o falta evidencia, inicia una revisión nueva. Consulta [continuación y consulta](docs/usage.md#continuar-o-repetir-una-revisión).
 
-## Guías y versiones
+## Guías
 
 Las referencias operativas se agrupan por flujo, ejecución, contratos, archivo, presentación y mantenimiento. El agente consulta solo las necesarias en cada fase; la [guía de uso](docs/usage.md#organización-de-referencias) explica la organización.
 
@@ -98,9 +98,7 @@ Las referencias operativas se agrupan por flujo, ejecución, contratos, archivo,
 - [Instalación y actualización](docs/installation.md): npx, ZIP, actualización y desinstalación.
 - [SKILL.md](SKILL.md): instrucciones operativas del agente y referencias canónicas.
 - [CHANGELOG.md](CHANGELOG.md): cambios de la skill.
-- [Release 3.11.0](https://github.com/omarfrancodev/comprehensive-code-review/releases/tag/v3.11.0), o [todas las releases](https://github.com/omarfrancodev/comprehensive-code-review/releases).
-- [Notas de 3.11.0](docs/releases/3.11.0.md).
-- [Notas de la candidata 3.12.0](docs/releases/3.12.0.md).
+- [Descargar la última versión publicada](https://github.com/omarfrancodev/comprehensive-code-review/releases/latest).
 
 ## Contribuciones
 
@@ -109,22 +107,3 @@ Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el formato de descripciones de 
 ## Licencia
 
 Este proyecto se distribuye bajo la [licencia MIT](LICENSE).
-
-
-## Reutilización por equivalencia en 3.2.0
-
-La versión 3.2.0 incorpora [admisión por cambios efectivos](references/workflow/reuse.md). Para una petición ordinaria de MR/PR, cambios de contenido o contexto y evidencia insuficiente inician una nueva revisión sin confirmación adicional. Un merge vacío o rebase puede reutilizar el resultado cuando el diff y sus insumos materiales son equivalentes; HEAD por sí solo no decide. `artifacts assess-reuse` es de solo lectura y la consulta explícita del último informe conserva su carácter histórico.
-
-Los sidecars nuevos no migran archivos anteriores ni modifican archive 8/layout 2, review schema 10, trace schema 1 o packet version 1. Cuando una revisión antigua carezca de prueba suficiente, se conserva como histórica y se realiza una nueva. Las ejecuciones reutilizadas conservan su revisión original. Véase [el diagnóstico](docs/analysis/2026-10-25-review-reuse-and-coverage-diagnosis.md) y [los ejemplos de cobertura](docs/examples/review-scenario-disposition.md). La reutilización de un re-review exige acreditar cobertura ordinaria completa y aplicable mediante su cadena nativa explícita; una matriz de seguimiento cubierta no basta.
-
-## Calibración de prioridades en 3.4.0
-
-La [rúbrica canónica](references/contracts/priority-calibration.md) define P0–P3 según la consecuencia sustentada y separa confirmación, origen y bloqueo. Los nuevos hallazgos confirmados justifican su prioridad en `impact`, sin campos ni schemas nuevos. La guía se carga en verificación y consolidación; el corpus sintético no se carga en cada review ordinario. Consulta los [ejemplos de frontera](docs/examples/priority-calibration.md) y la [evaluación con sus límites](docs/validation/2026-10-26-priority-calibration-evaluation.md).
-
-## Trazabilidad explícita en 3.3.0
-
-Los resultados nuevos usan final schema 13: cada check declara propósito antes de ejecutarse, la captura lo conserva en recibo 2 y las cinco áreas agrupan sus 27 decisiones por estado y evidencia compartida. El informe y los comentarios usan sublistas para evidencias y cobertura; cada evidencia enlaza su check real o conserva su origen estático. Propósito, resultado e impacto del hallazgo se presentan por separado.
-
-Los comentarios requieren resúmenes editoriales ligados al registro para propósito y cada flujo; los drafts de la proyección nueva usan schema 3. Draft 2 conserva su política histórica; un draft 1 se conserva y se prepara de nuevo desde la misma fuente vigente. Finales 1–12, recibos históricos y reglas de reutilización mantienen su contrato; archive 8/layout 2, trace 1 y packet 1 no cambian. Los consumidores de nuevos resultados deben admitir final 13; la compatibilidad del visor independiente queda fuera de esta implementación. Véanse [contrato](references/contracts/result-contract.md), [publicación](references/reporting/publication.md) y [validación](docs/validation/2026-10-26-check-evidence-coverage-implementation.md).
-
-La persistencia se elige automáticamente entre compacta y completa a partir del alcance y las obligaciones observadas. Ambos resultados son durables; una entrega `brief` o `full` es una proyección independiente. Cuando se necesita aislamiento de ejecutores locales o recuperación granular se usa el archivo completo.
