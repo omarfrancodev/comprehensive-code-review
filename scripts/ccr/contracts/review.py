@@ -2,7 +2,7 @@
 import json
 import re
 
-from ccr.contracts.assessment import validate_shape as validate_assessment
+from ccr.contracts.assessment import LINEAGE_VERSIONS, validate_shape as validate_assessment
 from ccr.contracts.execution import validate_execution, validate_profile_execution
 from ccr.contracts.findings import validate_checks, validate_findings
 from ccr.contracts.identifier_types import canonical_id, review_id
@@ -325,7 +325,7 @@ def validate(record, *, reference_index=None, reference_sources=None,
     if schema_version in (6, 7, 8, 9, 10, 11, 12, 13):
         assessment = record.get('assessment')
         lineage_ids = set()
-        if isinstance(assessment, dict) and assessment.get('schema_version') in (2, 3):
+        if isinstance(assessment, dict) and assessment.get('schema_version') in LINEAGE_VERSIONS:
             previous = assessment.get('previous')
             if (isinstance(previous, dict) and any(prior.get('verified') is True
                     and prior.get('review_id') == previous.get('review_id') for prior in prior_reviews)):

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from ccr.archive.coordination import _locked_run
 from ccr.archive.assessment import require_followup_assessment, verify_prior_archive
+from ccr.contracts.guided_writes import require_finding_activation
 from ccr.contracts.assessment import source_references, verify_sources as verify_assessment_sources
 from ccr.contracts.dispatch import is_identity_annotation
 from ccr.archive.evidence import (
@@ -572,6 +573,7 @@ def retain(run_dir, input_file=None, measurement_inputs=None, unavailable_reason
     errors = validate_review(value, require_material_fallbacks=expected_schema == 13)
     if errors or not isinstance(value, dict) or value.get('stage') != 'final':
         raise ValueError('; '.join(errors) if errors else 'only final review records can be retained')
+    require_finding_activation(value, manifest.get('skill_version'))
     if expected_schema == 13:
         require_followup_assessment(value)
     if value['scope'] != manifest['scope']:

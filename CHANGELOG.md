@@ -2,6 +2,14 @@
 
 Las fechas corresponden a la publicación en GitHub en America/Mexico_City. «Sin publicación registrada» identifica estados históricos sin una release en GitHub; no atribuye una fecha de publicación a su commit.
 
+## 3.13.0 — 2026-12-15
+
+### Added
+
+#### Artefactos y contratos
+
+- Clasificar los hallazgos de código confirmados por tipo de escenario y probabilidad cualitativa de que se dé el disparador. Mostrar la clasificación en los informes, comentarios y entregas, y verificar los resultados retenidos con su contrato histórico. [Notas de CCR 3.13.0](docs/releases/3.13.0.md)
+
 ## 3.12.0 — 2026-12-15
 
 ### Changed

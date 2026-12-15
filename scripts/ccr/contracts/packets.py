@@ -118,7 +118,8 @@ def validate(packet, *, reference_index=None, reference_sources=None,
                     fail(path + '.assessment.relation', 'outside scope cannot be confirmed')
                 state = ValidationState()
                 validate_verification(assessed.get('verification'), relation, confirmed, state,
-                                      path + '.assessment.verification')
+                                      path + '.assessment.verification',
+                                      activation='optional' if confirmed else 'forbidden')
                 errors.extend(state.errors)
             allowed = {'location', 'scenario', 'impact', 'priority', 'origin', 'title', 'correction', 'blocking', 'blocking_reason'}
             updates = obj(entry.get('updates', {}), set(), allowed, path + '.updates')
@@ -210,6 +211,9 @@ def merge(context, discoveries, verification=None, *, reference_index=None,
             amendments.append({'id': identifier, 'previous': previous})
         candidate.update(copy.deepcopy(updates))
         candidate['status'] = decision['status']
+        verification_facts = (decision.get('assessment') or {}).get('verification', {})
+        if candidate['type'] != 'code' and 'activation' in verification_facts:
+            raise ValueError('activation classification requires a confirmed code finding')
         loc = candidate['location']
         if candidate['type'] == 'code' and (not loc.get('path') or type(loc.get('line')) is not int or loc['line'] < 1):
             raise ValueError('updated code location needs path/line')

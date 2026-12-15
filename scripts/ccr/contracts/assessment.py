@@ -10,6 +10,13 @@ from ccr.contracts.validation import ValidationState
 from ccr.shared.encoding import compact_bytes, decode_json
 
 
+ASSESSMENT_VERSION = 4
+LINEAGE_VERSIONS = (2, 3, ASSESSMENT_VERSION)
+AUTHORIZATION_VERSIONS = (3, ASSESSMENT_VERSION)
+ACTIVATION_KINDS = {'ordinary', 'edge', 'unknown'}
+LIKELIHOOD_LEVELS = {'high', 'medium', 'low', 'unknown'}
+ACTIVATION_RATIONALE_LIMIT = 320
+
 VERIFICATION_FIELDS = {'obligation', 'trigger', 'consequence', 'consumer', 'question'}
 REOPENING_REASONS = {'new_evidence', 'condition_changed', 'pending_gate'}
 RESOLUTION_LABELS = {'accepted_debt': 'Deuda aceptada', 'out_of_scope': 'Resolución fuera del alcance'}
@@ -48,15 +55,33 @@ def _decisive_observation(observation, checks):
                  or check.get('status') == 'failed' and check.get('failure_kind') == 'product'))
 
 
-def validate_verification(value, relation, confirmed, state, path, *, evidence_ids=None):
+def validate_verification(value, relation, confirmed, state, path, *, evidence_ids=None,
+                          activation='forbidden'):
     names = VERIFICATION_FIELDS | ({'evidence_ids'} if evidence_ids is not None else set())
+    if activation == 'required' or (activation == 'optional' and isinstance(value, dict) and 'activation' in value):
+        names.add('activation')
     value = state.fields(value, names, path)
+    if 'activation' in names and 'activation' in value:
+        _validate_activation(value['activation'], state, path + '.activation')
     for field in VERIFICATION_FIELDS:
         required = ((field in {'obligation', 'trigger', 'consequence'} and confirmed)
                     or (field in {'consumer', 'question'} and relation == 'affected_consumer'))
         state.text(value.get(field), path + '.' + field, nullable=not required)
     if evidence_ids is not None:
         _evidence_ids(value.get('evidence_ids'), evidence_ids, state, path, required=confirmed)
+
+
+def _validate_activation(value, state, path):
+    activation = state.fields(value, {'kind', 'likelihood', 'rationale'}, path)
+    state.enum(activation.get('kind'), ACTIVATION_KINDS, path + '.kind')
+    state.enum(activation.get('likelihood'), LIKELIHOOD_LEVELS, path + '.likelihood')
+    rationale = activation.get('rationale')
+    state.text(rationale, path + '.rationale')
+    if isinstance(rationale, str) and (
+            len(rationale) > ACTIVATION_RATIONALE_LIMIT
+            or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in rationale)
+            or rationale.splitlines() != [rationale]):
+        state.error(path + '.rationale', f'expected a single UTF-8 line of at most {ACTIVATION_RATIONALE_LIMIT} characters')
 
 
 def _evidence_ids(value, known, state, path, *, required=True):
@@ -84,16 +109,16 @@ def validate_shape(record, state):
     value = record['assessment']
     version = value.get('schema_version') if isinstance(value, dict) else None
     fields = {'schema_version', 'scope', 'previous', 'findings'}
-    if version in (2, 3):
+    if version in LINEAGE_VERSIONS:
         fields |= {'lineage', 'observed_hashes'}
         if 'history_incomplete' in value:
             fields.add('history_incomplete')
-    if version == 3:
+    if version in AUTHORIZATION_VERSIONS:
         fields |= {'history_incomplete', 'authorizations'}
     assessment = state.fields(value, fields, 'assessment')
-    if type(version) is not int or version not in (1, 2, 3):
-        state.error('assessment.schema_version', 'expected assessment version 1, 2 or 3')
-    if version in (2, 3) and 'history_incomplete' in assessment:
+    if type(version) is not int or version not in (1, *LINEAGE_VERSIONS):
+        state.error('assessment.schema_version', 'expected assessment version 1, 2, 3 or 4')
+    if version in LINEAGE_VERSIONS and 'history_incomplete' in assessment:
         state.boolean(assessment['history_incomplete'], 'assessment.history_incomplete')
     coverage = record.get('coverage')
     evidence = _by_id(_rows(coverage, 'evidence')) if isinstance(coverage, dict) else {}
@@ -125,14 +150,14 @@ def validate_shape(record, state):
                 bound_refs.add(ref)
                 delta_sources.update((key, ref, descriptor['sha256']) for key in ids
                                      if key in evidence and evidence[key].get('reference') == ref)
-        if version in (2, 3) and not {ref for ref in refs if ref.startswith('evidence/')} <= bound_refs:
+        if version in LINEAGE_VERSIONS and not {ref for ref in refs if ref.startswith('evidence/')} <= bound_refs:
             state.error(path + '.sources', 'each local evidence observation requires a source descriptor')
     previous = assessment.get('previous')
     presentation = record.get('presentation')
     kind = presentation.get('kind') if isinstance(presentation, dict) else None
     if previous is not None:
         fields = {'review_id', 'source'}
-        if version == 3 and isinstance(previous, dict) and 'legacy_source' in previous:
+        if version in AUTHORIZATION_VERSIONS and isinstance(previous, dict) and 'legacy_source' in previous:
             fields.add('legacy_source')
         previous = state.fields(previous, fields, 'assessment.previous')
         _source(previous.get('source'), state, 'assessment.previous.source', whole=True)
@@ -177,23 +202,27 @@ def validate_shape(record, state):
         if status == 'not_reevaluated' and finding.get('status') == 'confirmed':
             state.error(path + '.id', 'a claim not reevaluated cannot be confirmed in the current scope')
         if ((status in ('resolved', 'withdrawn') and finding.get('status') == 'confirmed')
-                or (status == 'still_valid' and (version in (2, 3) or finding)
+                or (status == 'still_valid' and (version in LINEAGE_VERSIONS or finding)
                     and finding.get('status') != 'confirmed')):
             state.error(path + '.id', 'current finding conflicts with the follow-up outcome')
         verification = row.get('verification')
         if confirmed or status in ('resolved', 'withdrawn') or relation == 'affected_consumer' or verification is not None:
+            classify = (version == ASSESSMENT_VERSION and finding.get('type') == 'code'
+                        and finding.get('status') == 'confirmed')
             validate_verification(verification, relation, confirmed, state,
-                                  path + '.verification', evidence_ids=delta_ids)
+                                  path + '.verification', evidence_ids=delta_ids,
+                                  activation='required' if classify else 'forbidden')
             if status in ('resolved', 'withdrawn') and (not isinstance(verification, dict) or not verification.get('evidence_ids')):
                 state.error(path + '.verification.evidence_ids', 'resolution requires observed evidence')
-            if version in (2, 3) and status in ('resolved', 'withdrawn'):
+            if version in LINEAGE_VERSIONS and status in ('resolved', 'withdrawn'):
                 linked = verification.get('evidence_ids') if isinstance(verification, dict) else None
                 if not isinstance(linked, list) or not any(
                         isinstance(key, str) and key in delta_ids
                         and _decisive_observation(evidence.get(key, {}), checks) for key in linked):
                     state.error(path + '.verification.evidence_ids', 'resolution requires a decisive current observation')
         if row.get('resolution') is not None:
-            _validate_resolutions(row['resolution'], finding, state, path + '.resolution', multiple=version in (2, 3), authorization=version == 3)
+            _validate_resolutions(row['resolution'], finding, state, path + '.resolution',
+                                  multiple=version in LINEAGE_VERSIONS, authorization=version in AUTHORIZATION_VERSIONS)
             if status in ('resolved', 'withdrawn'):
                 state.error(path + '.resolution', 'resolved or withdrawn claims have no current resolution disposition')
         if row.get('reopening') is not None:
@@ -220,9 +249,9 @@ def validate_shape(record, state):
                 if (check.get('status') not in ('passed', 'failed') or check.get('reused') is not False
                         or check.get('failure_kind') in ('fixture', 'environment')):
                     state.error(path + '.reopening.evidence_id', 'reopening needs a decisive new observation')
-    if version in (2, 3):
+    if version in LINEAGE_VERSIONS:
         _validate_lineage(record, assessment, identifiers, current, state)
-    if version == 3:
+    if version in AUTHORIZATION_VERSIONS:
         _validate_authorizations(record, assessment, state)
 
 
@@ -264,7 +293,7 @@ def _validate_lineage(record, assessment, decisions, current, state):
         state.enum(member.get('last_status'), MATERIAL_STATUSES, path + '.last_status')
         if member.get('resolution') is not None:
             _validate_resolutions(member['resolution'], {}, state, path + '.resolution', multiple=True,
-                                  authorization=assessment['schema_version'] == 3)
+                                  authorization=assessment['schema_version'] in AUTHORIZATION_VERSIONS)
             if member.get('last_status') in TERMINAL_STATUSES:
                 state.error(path + '.resolution', 'terminal lineage member has no current disposition')
     for identifier, decision in decisions.items():
@@ -407,7 +436,7 @@ def _legacy_predecessor(previous, descriptor, captured):
     if 'assessment' in legacy:
         state = ValidationState()
         validate_shape(legacy, state)
-        if state.errors or legacy['assessment']['schema_version'] == 3:
+        if state.errors or legacy['assessment']['schema_version'] in AUTHORIZATION_VERSIONS:
             raise ValueError('legacy predecessor has an invalid assessment')
     try:
         _verify_lineage_continuity(previous, assessment, legacy)
@@ -423,7 +452,7 @@ def verify_sources(record, read_source, *, captured_inputs=None, retained=False)
     assessment = record.get('assessment')
     if assessment is None:
         return
-    if assessment.get('schema_version') in (2, 3):
+    if assessment.get('schema_version') in LINEAGE_VERSIONS:
         state = ValidationState()
         validate_shape(record, state)
         if state.errors:
@@ -453,16 +482,16 @@ def verify_sources(record, read_source, *, captured_inputs=None, retained=False)
             validate_shape(previous, state)
             if state.errors:
                 raise ValueError('previous assessment is invalid: ' + state.errors[0])
-        if assessment['schema_version'] == 2 and (previous.get('assessment') or {}).get('schema_version') == 3:
-            raise ValueError('follow-up of assessment version 3 cannot downgrade authorization history')
+        if assessment['schema_version'] == 2 and (previous.get('assessment') or {}).get('schema_version') in AUTHORIZATION_VERSIONS:
+            raise ValueError('follow-up cannot downgrade assessment authorization history')
         if assessment['schema_version'] == 1:
-            if (previous.get('assessment') or {}).get('schema_version') in (2, 3):
-                raise ValueError('follow-up of assessment version 2 or 3 requires lineage continuity')
+            if (previous.get('assessment') or {}).get('schema_version') in LINEAGE_VERSIONS:
+                raise ValueError('follow-up of assessment version 2 or later requires lineage continuity')
             _verify_continuity(record, assessment, previous)
         if 'legacy_source' in prior:
             legacy_previous = _legacy_predecessor(previous, prior['legacy_source'], captured)
     members = {}
-    if assessment['schema_version'] in (2, 3):
+    if assessment['schema_version'] in LINEAGE_VERSIONS:
         try:
             members = _verify_ledger_and_lineage(record, assessment, previous, legacy_previous)
         except ValueError:
@@ -485,7 +514,7 @@ def verify_sources(record, read_source, *, captured_inputs=None, retained=False)
                 inherited = any(decision in resolution_decisions(prior_row['resolution'])
                                 for identifier, prior_row in old.items()
                                 if record['aliases'].get(identifier, identifier) == row['id'])
-                if assessment['schema_version'] in (2, 3):
+                if assessment['schema_version'] in LINEAGE_VERSIONS:
                     inherited = any(decision in resolution_decisions(member['resolution'])
                         for member in members.values()
                         if record['aliases'].get(member['survivor'], member['survivor']) == row['id'])
@@ -509,7 +538,7 @@ def _material_status(finding, tracked, previous='unknown'):
 def _baseline_lineage(previous, *, legacy_v2=False):
     """Read one selected baseline; never infer an unavailable historical outcome."""
     assessment = previous.get('assessment') or {}
-    if assessment.get('schema_version') in (2, 3):
+    if assessment.get('schema_version') in LINEAGE_VERSIONS:
         return _by_id(_rows(assessment, 'lineage'))
     findings, tracked = _by_id(_rows(previous, 'findings')), _by_id(_rows(previous, 'rereview'))
     decisions = _by_id(_rows(assessment, 'findings'))
@@ -594,7 +623,7 @@ def _v2_authority_origins(members, legacy_previous):
 def _authorization_baseline(previous, legacy_previous=None, *, legacy_v3=False):
     assessment = previous.get('assessment') or {}
     version = assessment.get('schema_version')
-    if version == 3:
+    if version in AUTHORIZATION_VERSIONS:
         return copy.deepcopy(assessment['authorizations']), {}
     # V1 publishes group dispositions on survivors. The copies made for
     # lineage continuity do not establish grants on those alias IDs.
@@ -626,7 +655,7 @@ def _authorization_baseline(previous, legacy_previous=None, *, legacy_v3=False):
 def _continuity_baseline(previous, assessment, *, legacy_v2=False, links=None):
     members = copy.deepcopy(_baseline_lineage(previous, legacy_v2=legacy_v2))
     previous_version = (previous.get('assessment') or {}).get('schema_version')
-    if assessment['schema_version'] != 3 or previous_version == 3:
+    if assessment['schema_version'] not in AUTHORIZATION_VERSIONS or previous_version in AUTHORIZATION_VERSIONS:
         return members
     for member in members.values():
         bound = [dict(decision, authorization_id=links[(member['id'], compact_bytes(decision))])
@@ -637,10 +666,10 @@ def _continuity_baseline(previous, assessment, *, legacy_v2=False, links=None):
 
 def _verify_ledger_and_lineage(record, assessment, previous, legacy_previous, *, legacy_v3=False):
     ledger, links = ([], {})
-    if assessment['schema_version'] == 3:
+    if assessment['schema_version'] in AUTHORIZATION_VERSIONS:
         ledger, links = _authorization_baseline(previous, legacy_previous, legacy_v3=legacy_v3)
     members = _verify_lineage_continuity(record, assessment, previous, links=links, legacy_v3=legacy_v3)
-    if assessment['schema_version'] == 3:
+    if assessment['schema_version'] in AUTHORIZATION_VERSIONS:
         _verify_authorization_continuity(record, assessment, previous, ledger)
     return members
 
@@ -669,7 +698,7 @@ def _unbound_historical_observations(previous):
 
 
 def _verify_lineage_continuity(record, assessment, previous, *, legacy_v2=False, links=None, legacy_v3=False):
-    if links is None and assessment['schema_version'] == 3:
+    if links is None and assessment['schema_version'] in AUTHORIZATION_VERSIONS:
         _, links = _authorization_baseline(previous)
     old = _continuity_baseline(previous, assessment, legacy_v2=legacy_v2, links=links)
     if any(identifier not in old for identifier in record.get('grandfathered_ids', {}).get('findings', [])):
@@ -684,7 +713,7 @@ def _verify_lineage_continuity(record, assessment, previous, *, legacy_v2=False,
     old_assessment = previous.get('assessment') or {}
     incomplete = (old_assessment.get('history_incomplete', False)
                   or _unbound_historical_observations(previous))
-    if assessment['schema_version'] == 3:
+    if assessment['schema_version'] in AUTHORIZATION_VERSIONS:
         # Old chained formats did not retain expired authorizations, even
         # when their observed-hash ledger happened to be complete.
         incomplete = incomplete or (old_assessment.get('schema_version') in (1, 2)
@@ -693,7 +722,7 @@ def _verify_lineage_continuity(record, assessment, previous, *, legacy_v2=False,
         if not legacy_v3 and old_assessment.get('schema_version') == 2:
             incomplete = incomplete or any(member['id'] != member['survivor'] and member['resolution'] is not None
                                            for member in old.values())
-    enforce_history = assessment['schema_version'] == 3 or 'history_incomplete' in assessment
+    enforce_history = assessment['schema_version'] in AUTHORIZATION_VERSIONS or 'history_incomplete' in assessment
     if enforce_history and assessment.get('history_incomplete', False) != incomplete:
         raise ValueError('history_incomplete must preserve unknown historical observation hashes')
     if not enforce_history:
@@ -787,8 +816,8 @@ def _verify_lineage_continuity(record, assessment, previous, *, legacy_v2=False,
             raise ValueError('member resolution must appear exactly in the surviving finding disposition')
         reopening = row['reopening']
         for decision in resolution_decisions(old_resolution):
-            if assessment['schema_version'] == 3:
-                # V3 checks lifetime by immutable authorization identity,
+            if assessment['schema_version'] in AUTHORIZATION_VERSIONS:
+                # Authorization history checks lifetime by immutable identity,
                 # independently of other decisions in a consolidated group.
                 continue
             if decision['scope'] == 'this_review' and any(

@@ -1,6 +1,6 @@
-# Assessment extension 3 for final schema 13
+# Assessment extension 4 for final schema 13
 
-New guided reviews attach `assessment` version 3 to final 13. Readers preserve versions 1 and 2 and records without the extension; new guided writes require version 3. Reading a retained record checks its historical contract and selected-byte integrity rather than retroactively applying current write rules. Version 2 reads support the published interpretations from both earlier producers, including records without `history_incomplete`. Strict older readers need updating together with producers of a shared archive. No historical record is rewritten. For new follow-ups, verify the prior local archive before preparing the run under [re-review.md](../workflow/re-review.md).
+Use `assessment` version 4 for new guided reviews in final 13. Readers preserve versions 1–3 and records without the extension, checking their original contract and selected bytes. Archive helpers accept version 3 from older producers. A run prepared with CCR 3.13 or later requires version 4 when it confirms a code finding. Version 2 reads support both published interpretations, including records without `history_incomplete`. Update strict readers before sharing version 4 records. For follow-ups, verify the prior local archive first. [Re-review](../workflow/re-review.md)
 
 - `scope` repeats `base`, `head` and `snapshot` and lists the inspected `delta`. Each delta entry has `detail`, observed `evidence_ids` from shared coverage and `sources` binding selected proof files for those observations. The presentation kind determines whether the verdict is a bounded follow-up. An ordinary review needs complete ordinary coverage to claim that scope.
 - `previous` is null or `{review_id, source}` for the exact verified earlier result. Follow-ups require a previous result. Select an exact copy of its final JSON as evidence. The writer verifies the copy against the completed archive in the same logical scope. The retained result verifies the copy against its digest.
@@ -12,9 +12,17 @@ A `source` is `{reference, sha256}`. Use an explicitly selected flat evidence fi
 
 In versions 2 and 3, every local `evidence/...` reference used by a delta observation has its exact descriptor in that delta's `sources`, including its fragment. A `still_valid` outcome requires a current confirmed finding. A `resolved` or `withdrawn` outcome requires at least one decisive current observation: sufficient static inspection or a completed check, excluding reused checks and fixture/environment failures. An inconclusive check alone cannot close a finding. Historical version 1 reads keep their original source and outcome rules; reading a legacy outcome does not establish that it meets the current evidence standard.
 
+## Finding activation
+
+In version 4, each current confirmed code finding requires `verification.activation` with `kind` (`ordinary`, `edge`, `unknown`), `likelihood` (`high`, `medium`, `low`, `unknown`), and a single-line `rationale` of up to 320 characters. Reference the existing verification evidence. Description findings, unresolved claims and prior findings without current confirmation omit activation.
+
+- **Ordinary** covers an expected user or operator path. **Edge** covers a supported exceptional condition. Use **unknown** when the path cannot be classified from the verified context.
+- Likelihood describes exposure to the trigger among relevant operations in the reviewed scope. Use **high** for routine exposure evidenced by actual callers, configuration or usage, **medium** for a demonstrated recurring subset, **low** for evidenced infrequent exposure, and **unknown** when the frequency cannot be inferred. A reproducible failure under a condition establishes the failure, while usage evidence establishes exposure. Use qualitative levels and justify them without invented percentages.
+- Reassess activation from current evidence during follow-up. Use the existing consequence and blocking criteria, including for a rare case that prevents supported recovery.
+
 ## Cumulative continuity
 
-Version 3 retains `lineage` and `observed_hashes` from version 2:
+Versions 3 and 4 retain `lineage` and `observed_hashes` from version 2.
 
 - `lineage` reserves every published member with `{id, cause, survivor, title, last_status, resolution}`. `last_status` is the last material outcome: `confirmed`, `unresolved`, `rejected`, `resolved`, `withdrawn`, or explicit `unknown` when the selected legacy baseline cannot establish it. `not_reevaluated` or an omitted terminal row preserves that outcome. Omission never releases an ID, alias or cause for reassignment.
 - Each member keeps its own complete resolution decision or decisions. Consolidation points members directly to a published survivor and preserves every applicable decision. A changed disposition or reactivation of a terminal member requires material reopening evidence for that member. Reordering identical decisions does not change the disposition.
@@ -27,7 +35,7 @@ When current evidence consolidates published findings into one cause, keep a pub
 
 ## Authorization history
 
-Version 3 requires `authorizations`, an exact cumulative ledger with entries `{id, member_id, review_id, scope, decision}`. IDs use `AU001`, `AU002`, and so on and do not derive from confidential content. `member_id` retains the original published member, `review_id` the authorizing review, and `scope` its pinned `{base, head, snapshot}`. `decision` retains the original complete decision without `authorization_id`. Each active resolution references its exact ledger decision and original member group.
+Versions 3 and 4 require `authorizations`, an exact cumulative ledger with entries `{id, member_id, review_id, scope, decision}`. IDs use `AU001`, `AU002`, and so on and do not derive from confidential content. `member_id` retains the original published member, `review_id` the authorizing review, and `scope` its pinned `{base, head, snapshot}`. `decision` retains the original complete decision without `authorization_id`. Each active resolution references its exact ledger decision and original member group.
 
 Retain expired entries without rewriting or dropping them. A `this_review` authorization applies only in its original review. Its expiry does not expire an independent logical-scope debt authorized in the same note. New IDs, filenames, fragments, conditions, status or scope labels cannot renew an expired grant. A new authorization must have an applicable current authority, its current review and pinned scope, an initially captured source, and bytes not already observed in the baseline. A previously unseen digest alone does not establish authority. An inherited logical-scope authorization keeps its ID and source.
 

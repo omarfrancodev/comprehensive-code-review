@@ -17,7 +17,7 @@ from ccr.reporting.blocks import coverage_lines, evidence_groups, evidence_lines
 from ccr.reporting.check_disclosure import disclosure_view, disclosure_lines
 from ccr.contracts.check_disclosure import EXPLANATION_COMMAND, OMITTED, private_values, sensitive_text_ranges
 from ccr.reporting.render import confirmed_counts_text, previous_reviews_text, render_portable as render_record
-from ccr.reporting.projections import assessment_lines, resolution_by_id
+from ccr.reporting.projections import activation_by_id, activation_line, assessment_lines, resolution_by_id
 from ccr.shared.git import git as _git, repository_identity
 from ccr.shared.json_io import read_json
 from ccr.shared.paths import contains, safe_path
@@ -125,13 +125,17 @@ def _brief(record, *, evidence_by_finding=None):
     confirmed = sorted((item for item in record['findings'] if item['status'] == 'confirmed'), key=lambda item: (item['priority'], item['id']))
     lines.extend(['**Confirmados:** ' + confirmed_counts_text(record['findings']), ''])
     resolutions = resolution_by_id(record)
+    activations = activation_by_id(record)
     for item in confirmed:
         location = item['location']
         label = (str(location['path']) + ':' + str(location['line'])) if item['type'] == 'code' else location['section']
         lines.append('- **' + item['id'] + '** · ' + item['priority'] + ' · ' + markdown.markdown_text(item['title'])
                      + ' · ' + (markdown.reference_text(location['url']) + ' · ' if location['url'] else '')
                      + markdown.markdown_text(label) + ' · bloqueante: ' + ('sí' if item['blocking'] else 'no'))
-        for key, label in [('scenario', 'Escenario'), ('impact', 'Impacto'), ('correction', 'Corrección requerida')]:
+        lines.append('  - **Escenario:** ' + markdown.markdown_text(item['scenario']))
+        if item['id'] in activations:
+            lines.append('  ' + activation_line(activations[item['id']]))
+        for key, label in [('impact', 'Impacto'), ('correction', 'Corrección requerida')]:
             if key != 'correction' or item['id'] not in resolutions:
                 lines.append('  - **' + label + ':** ' + markdown.markdown_text(item[key]))
         lines.append('  - **Evidencia:**')

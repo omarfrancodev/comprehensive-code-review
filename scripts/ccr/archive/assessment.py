@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ccr.archive.integrity import CHECKPOINT_METADATA_LIMIT, verify_files
 from ccr.archive.reader import load_run
+from ccr.contracts.assessment import AUTHORIZATION_VERSIONS
 from ccr.contracts.review import validate
 from ccr.contracts.guided_writes import require_followup_assessment
 from ccr.shared.json_io import decode_json, read_bounded
@@ -57,11 +58,11 @@ def verify_prior_archive(record, logical_scope, repository_key, *, previous_run=
     _verify_selected_copy(previous['source'], baseline, read_source,
                           field='source', label='verified prior review')
     predecessor = baseline.get('legacy_previous')
-    if assessment['schema_version'] == 3 and predecessor is not None:
+    if assessment['schema_version'] in AUTHORIZATION_VERSIONS and predecessor is not None:
         selected = previous.get('legacy_source')
         if selected is None or selected['sha256'] != predecessor['sha256']:
             raise BaselineSourceSelectionError(
-                'v3 adoption requires the inventoried legacy predecessor in assessment.previous.legacy_source',
+                'adoption requires the inventoried legacy predecessor in assessment.previous.legacy_source',
                 'legacy_source', predecessor['review_file'])
         _verify_selected_copy(selected, predecessor, read_source,
                               field='legacy_source', label='inventoried legacy predecessor')

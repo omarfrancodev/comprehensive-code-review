@@ -19,6 +19,7 @@ from ccr.archive.roots import (
     ArchiveLocationError, compact_output_route, compact_publication_error, compact_reservation_unavailable,
     save_compact_route,
 )
+from ccr.contracts.guided_writes import require_finding_activation
 from ccr.contracts.scope import require_scope
 from ccr.contracts.assessment import verify_sources as verify_assessment_sources
 from ccr.contracts.references import parse_reference, resolve_reference
@@ -568,9 +569,10 @@ def create_compact(prepared, record, report=_RENDER_REPORT, current_inputs=None,
 def _create_compact_locked(prepared, record, report, current_inputs, sources, source_paths):
     stage, target = _validate_prepared(prepared)
     record = bind_compact_record(prepared, record)
+    request = prepared['request']
+    require_finding_activation(record, request['producer']['skill_version'])
     if report is _RENDER_REPORT:
         require_followup_assessment(record)
-    request = prepared['request']
     current = normalize_inputs(current_inputs)
     current.setdefault('logical_scope_identity', prepared['logical_scope']['identity'])
     if current != request['review_inputs']:
